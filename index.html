@@ -513,7 +513,7 @@ table.pivot td.zero{ color:var(--text-faint); }
 /* Versión visible en la tarjeta "Cuenta" y en la ventana del reporte de horas,
    para saber si el teléfono ya cargó la última publicación (GitHub Pages deja
    que el navegador guarde la página hasta 10 minutos). */
-var APP_VERSION = 'v29 · 22-nov-2026';
+var APP_VERSION = 'v29b · 22-nov-2026';
 var BANXICO_TOKEN = '5840a49bd275863bff4b9a18e9254751d46ea271c07de125104b822fda3da504';
 
 var FIREBASE_CONFIG = {
@@ -2338,6 +2338,42 @@ function expFormSnapshot(){
   return { pid: dEl.getAttribute('data-pid'), date: dEl.value, category: g('expCategory'), person: g('expPerson'),
            amount: g('expAmount'), note: g('expNote'), fx: (state.fxManual ? g('expFx') : undefined) };
 }
+/* ---- Lista de gastos agrupada (pestaña Gastos) ---- */
+var MONTHS_LONG = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+function expGroupBy(){
+  if(state.expGroupBy) return state.expGroupBy;
+  var v = null; try{ v = localStorage.getItem('viaticosux_expgroup'); }catch(e){}
+  return state.expGroupBy = (v==='month' ? 'month' : 'week');
+}
+function expGroups(list, by){
+  var map = {}, order = [];
+  list.forEach(function(e){
+    var d = parseISODate(e.date), key, title, sub;
+    if(by==='month'){
+      key = e.date.slice(0,7);
+      title = MONTHS_LONG[d.getMonth()]+' '+d.getFullYear();
+      sub = '';
+    } else {
+      var mon = mondayOf(d), sun = addDays(mon,6);
+      key = toISODate(mon);
+      title = 'Semana '+isoWeekNumber(mon);
+      sub = shortDate(mon)+' – '+shortDate(sun)+' '+sun.getFullYear();
+    }
+    if(!map[key]){ map[key] = { key:key, title:title, sub:sub, items:[], total:0 }; order.push(key); }
+    map[key].items.push(e);
+    map[key].total += (e.mxn||0);
+  });
+  return order.sort().reverse().map(function(k){ return map[k]; });
+}
+function expRowHtml(e, p){
+  var d = parseISODate(e.date), h = '';
+  h += '<div class="row-item" data-edit-expense="'+e.id+'">';
+  h += '<div class="row-date"><div class="d">'+pad2(d.getDate())+'</div><div class="m">'+MONTHS[d.getMonth()]+'</div></div>';
+  h += '<div class="row-mid"><div class="cat">'+esc(canonicalCategory(e.category))+(e.photo?' <span title="Tiene foto adjunta" style="font-size:12px;">📷</span>':'')+'</div>'+((fbMode()&&isStaffRole(p)&&e.person)?'<div class="note">'+esc(e.person)+(e.note?' · '+esc(e.note):'')+'</div>':(e.note?'<div class="note">'+esc(e.note)+'</div>':''))+'</div>';
+  h += '<div class="row-amt"><div class="a">'+fmtMoney(e.currency==='USD'?e.amount:e.mxn, e.currency==='USD'?'USD':'MXN')+'</div>'+(e.currency==='USD'?'<div class="c">≈ $'+(e.mxn||0).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})+' MXN</div>':'<div class="c">MXN</div>')+'</div>';
+  h += '</div>';
+  return h;
+}
 function renderGastos(){
   var p = selectedProject();
   if(!p) return emptyState('none','Selecciona un proyecto','Elige un proyecto arriba para registrar gastos.');
@@ -2387,21 +2423,29 @@ function renderGastos(){
   html += '<button class="btn accent block" style="margin-top:14px;" id="saveExpenseBtn">Guardar gasto</button>';
   html += '</div>';
 
-  var list = state.expenses.filter(function(e){ return e.projectId===p.id; }).sort(function(a,b){ return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt); });
-  html += '<div class="section-title">Gastos recientes</div>';
+  /* Todos los gastos del proyecto, agrupados por semana o por mes. Antes solo
+     se mostraban los 30 más recientes y los anteriores no se podían editar.
+     Cada grupo se abre o cierra tocando su encabezado; el más reciente
+     empieza abierto. */
+  var list = state.expenses.filter(function(e){ return e.projectId===p.id; }).sort(function(a,b){ return b.date.localeCompare(a.date) || (b.createdAt||'').localeCompare(a.createdAt||''); });
+  var by = expGroupBy();
+  html += '<div class="section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">'+
+    '<span>Todos los gastos ('+list.length+')</span>'+
+    '<div class="segmented" style="width:auto;"><button type="button" data-exp-groupby="week" class="'+(by==='week'?'active':'')+'">Por semana</button><button type="button" data-exp-groupby="month" class="'+(by==='month'?'active':'')+'">Por mes</button></div></div>';
   if(list.length===0){
     html += '<div class="card">'+emptyState('empty','Sin gastos todavía','Los gastos que registres aparecerán aquí.')+'</div>';
   } else {
-    html += '<div class="card" style="padding:4px 14px;">';
-    list.slice(0,30).forEach(function(e){
-      var d = parseISODate(e.date);
-      html += '<div class="row-item" data-edit-expense="'+e.id+'">';
-      html += '<div class="row-date"><div class="d">'+pad2(d.getDate())+'</div><div class="m">'+MONTHS[d.getMonth()]+'</div></div>';
-      html += '<div class="row-mid"><div class="cat">'+esc(canonicalCategory(e.category))+(e.photo?' <span title="Tiene foto adjunta" style="font-size:12px;">📷</span>':'')+'</div>'+((fbMode()&&isStaffRole(p)&&e.person)?'<div class="note">'+esc(e.person)+(e.note?' · '+esc(e.note):'')+'</div>':(e.note?'<div class="note">'+esc(e.note)+'</div>':''))+'</div>';
-      html += '<div class="row-amt"><div class="a">'+fmtMoney(e.currency==='USD'?e.amount:e.mxn, e.currency==='USD'?'USD':'MXN')+'</div>'+(e.currency==='USD'?'<div class="c">≈ $'+(e.mxn||0).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})+' MXN</div>':'<div class="c">MXN</div>')+'</div>';
+    var groups = expGroups(list, by);
+    if(!state.expOpen) state.expOpen = {};
+    groups.forEach(function(g, gi){
+      var open = (state.expOpen[g.key]!==undefined) ? state.expOpen[g.key] : (gi===0);
+      html += '<div class="card" style="padding:4px 14px;margin-bottom:10px;">';
+      html += '<div data-exp-group="'+esc(g.key)+'" data-exp-open="'+(open?'1':'0')+'" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 2px;cursor:pointer;'+(open?'border-bottom:1px solid var(--border);':'')+'">'+
+        '<div><div style="font-weight:700;">'+(open?'▾ ':'▸ ')+esc(g.title)+'</div><div class="hint" style="margin:2px 0 0;">'+(g.sub ? esc(g.sub)+' · ' : '')+g.items.length+' gasto'+(g.items.length===1?'':'s')+'</div></div>'+
+        '<div style="font-weight:700;white-space:nowrap;">'+fmtMoney(g.total,'MXN')+'</div></div>';
+      if(open) g.items.forEach(function(e){ html += expRowHtml(e, p); });
       html += '</div>';
     });
-    html += '</div>';
   }
   return html;
 }
@@ -3601,6 +3645,19 @@ document.addEventListener('click', function(e){
     return;
   }
 
+  var grpBy = t.closest('[data-exp-groupby]');
+  if(grpBy){
+    state.expGroupBy = grpBy.getAttribute('data-exp-groupby');
+    state.expOpen = {};
+    try{ localStorage.setItem('viaticosux_expgroup', state.expGroupBy); }catch(e){}
+    render(); return;
+  }
+  var grpHead = t.closest('[data-exp-group]');
+  if(grpHead){
+    if(!state.expOpen) state.expOpen = {};
+    state.expOpen[grpHead.getAttribute('data-exp-group')] = grpHead.getAttribute('data-exp-open')!=='1';
+    render(); return;
+  }
   var expRow = t.closest('[data-edit-expense]');
   if(expRow){ openModal('editExpense', { expense: expRow.getAttribute('data-edit-expense') }); return; }
 
