@@ -513,7 +513,7 @@ table.pivot td.zero{ color:var(--text-faint); }
 /* Versión visible en la tarjeta "Cuenta" y en la ventana del reporte de horas,
    para saber si el teléfono ya cargó la última publicación (GitHub Pages deja
    que el navegador guarde la página hasta 10 minutos). */
-var APP_VERSION = 'v28d · 16-nov-2026';
+var APP_VERSION = 'v29 · 22-nov-2026';
 var BANXICO_TOKEN = '5840a49bd275863bff4b9a18e9254751d46ea271c07de125104b822fda3da504';
 
 var FIREBASE_CONFIG = {
@@ -547,8 +547,8 @@ var FIREBASE_CONFIG = {
    activados no muestre la misma categoría dos veces. Solo lo exclusivo de
    cada estilo queda separado (Airfare/Baggage/Rental Car/Mileage por un
    lado, Material eléctrico/neumático/mecánico y Comisiones por el otro). */
-var PER_DIEM_CATEGORIES = ['Airfare','Baggage','Gasolina','Hotel','Alimentos/Comidas','Rental Car','Taxi / Estacionamiento','Casetas','Mileage','Viáticos'];
-var GASTOS_CATEGORIES = ['Material eléctrico','Material neumático','Material mecánico','Gasolina','Hotel','Alimentos/Comidas','Viáticos','Taxi / Estacionamiento','Casetas','Comisiones'];
+var PER_DIEM_CATEGORIES = ['Airfare','Baggage','Gasolina','Hotel','Alimentos/Comidas','Rental Car','Taxi / Estacionamiento','Autobús','Casetas','Mileage','Viáticos'];
+var GASTOS_CATEGORIES = ['Material eléctrico','Material neumático','Material mecánico','Gasolina','Hotel','Alimentos/Comidas','Viáticos','Taxi / Estacionamiento','Autobús','Casetas','Comisiones'];
 /* Nombres antiguos que ya pudieran estar guardados en gastos o proyectos
    creados antes de esta unificación, mapeados a su nombre unificado actual. */
 var CATEGORY_ALIASES = {
@@ -666,12 +666,24 @@ function selectedProject(){ return byId(state.projects, state.selectedProjectId)
    to the old single `type` field for projects created before this. */
 function pdEnabled(p){ if(!p) return false; if(p.perDiemEnabled!==undefined) return !!p.perDiemEnabled; return p.type==='per_diem'; }
 function gcEnabled(p){ if(!p) return false; if(p.gastosEnabled!==undefined) return !!p.gastosEnabled; return p.type==='gastos'; }
+/* Categorías agregadas después de que se crearon proyectos con lista propia:
+   se insertan también en esos proyectos (Autobús va después de Taxi). */
+var ADDED_CATEGORIES = [ { name:'Autobús', after:'Taxi / Estacionamiento' } ];
+function withNewCategories(list){
+  var out = list.slice();
+  ADDED_CATEGORIES.forEach(function(a){
+    if(out.indexOf(a.name)>=0) return;
+    var i = out.indexOf(a.after);
+    if(i>=0) out.splice(i+1, 0, a.name); else out.push(a.name);
+  });
+  return out;
+}
 function categoriesFor(project){
   /* canonicalCategory + uniqueList también limpian listas guardadas antes de
      la unificación (ej. un proyecto con "Gas" y "Gasolina" ya guardadas por
      separado), sin tener que migrar los datos existentes. */
   if(project && project.categories && project.categories.length){
-    return uniqueList(project.categories.map(canonicalCategory));
+    return withNewCategories(uniqueList(project.categories.map(canonicalCategory)));
   }
   var list = [];
   if(pdEnabled(project)) list = list.concat(PER_DIEM_CATEGORIES);
@@ -1336,6 +1348,7 @@ function hrsColL(n){ var s = ''; while(n>0){ var m = (n-1)%26; s = String.fromCh
 function hrsSheet(wb, name, widths, T){
   var ws = wb.addWorksheet(name, { views:[{ showGridLines:false }] });
   ws.columns = widths.map(function(w){ return { width:w }; });
+  ws.__mins = widths;
   ws.pageSetup = { paperSize:1, orientation:'landscape', fitToPage:true, fitToWidth:1, fitToHeight:0, horizontalCentered:true,
     margins:{ left:0.4, right:0.4, top:0.5, bottom:0.6, header:0.3, footer:0.3 } };
   ws.headerFooter.oddFooter = T.footer+T.longDate(new Date());
@@ -1375,7 +1388,7 @@ function hrsHeader(ws, n, title, project, info, labelSpan){
     vc.font = hrsFont(it[2] ? { bold:true, size:12, color:{argb:XLS_NAVY} } : {});
     vc.alignment = { vertical:'middle', horizontal:'left', indent:1, wrapText:true };
     vc.border = hrsBorder();
-    if(typeof it[1]==='number') vc.numFmt = '0.00 "h"';
+    if(typeof it[1]==='number') vc.numFmt = it[3] || '0.00 "h"';
   });
   ws.addRow([]).height = 10;
 }
@@ -1495,6 +1508,7 @@ function buildHoursWeekBook(project, entries, people, monday, T){
   hrsTotalRow(dt, N);
   hrsAlign(dt.getCell(1), 'right', { indent:1 });
   dt.getCell(6).numFmt = HRS_NUM; hrsAlign(dt.getCell(6), 'center');
+  wb.eachSheet(function(s){ xlsAutoFit(s); });
   return wb;
 }
 
@@ -1610,6 +1624,7 @@ function buildHoursTotalBook(project, entries, people, T){
   dt.getCell(7).numFmt = HRS_NUM; hrsAlign(dt.getCell(7), 'center');
   det.views = [{ state:'frozen', ySplit:dHead, showGridLines:false }];
   det.pageSetup.printTitlesRow = dHead+':'+dHead;
+  wb.eachSheet(function(s){ xlsAutoFit(s); });
   return wb;
 }
 
@@ -1681,13 +1696,13 @@ function hrsDoShare(list, say, onNotAllowed){
 function modalHoursFiles(opts){
   var lang = opts.lang==='en' ? 'en' : 'es';
   var files = (opts.files && opts.files[lang]) || [];
-  var html = '<div class="modal-head"><h2>Reporte de horas listo</h2><button class="modal-close" data-close-modal="1">✕</button></div>';
-  html += '<div class="hint" style="margin:0 0 10px;">'+esc(opts.project||'')+' · Elige el idioma y toca cada archivo para descargarlo.</div>';
-  html += '<div class="field" style="margin:0 0 6px;"><label>Idioma del reporte</label><div class="segmented" id="hrsLangSeg">'+
+  var html = '<div class="modal-head"><h2>'+esc(opts.title||'Reporte de horas listo')+'</h2><button class="modal-close" data-close-modal="1">✕</button></div>';
+  html += '<div class="hint" style="margin:0 0 10px;">'+esc(opts.project||'')+(opts.noLang ? ' · Toca cada archivo para descargarlo.' : ' · Elige el idioma y toca cada archivo para descargarlo.')+'</div>';
+  if(!opts.noLang) html += '<div class="field" style="margin:0 0 6px;"><label>Idioma del reporte</label><div class="segmented" id="hrsLangSeg">'+
     '<button type="button" data-hrs-lang="es" class="'+(lang==='es'?'active':'')+'">Español</button>'+
     '<button type="button" data-hrs-lang="en" class="'+(lang==='en'?'active':'')+'">English</button></div></div>';
-  if(opts.weekEmpty) html += '<div class="hint" style="margin:0 0 8px;">La semana '+opts.week+' no tiene horas registradas: solo se generó el acumulado. Para otra semana, cámbiala en Resumen y vuelve a exportar.</div>';
-  var tag = lang==='en' ? ' (English)' : ' (Español)';
+  if(opts.weekEmpty) html += '<div class="hint" style="margin:0 0 8px;">La semana '+opts.week+' no tiene '+(opts.emptyWhat||'horas')+' registrad'+(opts.emptyWhat==='gastos'?'os':'as')+': solo se generó el acumulado. Para otra semana, cámbiala en Resumen y vuelve a exportar.</div>';
+  var tag = opts.noLang ? '' : (lang==='en' ? ' (English)' : ' (Español)');
   files.forEach(function(f, i){
     html += '<button type="button" class="btn block" data-hrs-file="'+i+'" style="margin-top:8px;">Descargar '+esc(hrsFileLabel(f, opts.week))+tag+'</button>';
     html += '<div class="hint" style="margin:4px 0 0;word-break:break-all;">'+esc(f.name)+'</div>';
@@ -1728,205 +1743,446 @@ function getImageDims(dataUrl){
     }catch(e){ resolve({ w:400, h:300 }); }
   });
 }
-function exportGastosXLSX(project){
-  if(typeof ExcelJS==='undefined'){ alertBanner('No se pudo cargar el generador de Excel (revisa tu conexión).'); return; }
-  var rows = state.expenses.filter(function(e){ return e.projectId===project.id; })
-    .sort(function(a,b){ return a.date.localeCompare(b.date); });
-  if(!rows.length){ alertBanner('Este proyecto no tiene gastos registrados.'); return; }
+/* ================= Ajuste automático de ancho de columnas =================
+   ExcelJS no tiene "autoajustar": se estima el ancho con el texto más largo de
+   cada columna (sin contar celdas combinadas, como títulos y barras). El ancho
+   inicial de cada hoja funciona como mínimo; las columnas con ajuste de texto
+   (actividad, nota) crecen hasta un tope y luego bajan de renglón, y la altura
+   de esos renglones se recalcula. */
+function xlsNumText(v, fmt){
+  fmt = fmt || '';
+  var dec = /0\.0000/.test(fmt) ? 4 : (/0\.00/.test(fmt) ? 2 : (Math.round(v)===v ? 0 : 2));
+  var s = Math.abs(v).toFixed(dec).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  if(fmt.indexOf('$')>=0) s = '$'+s;
+  if(/"h"/.test(fmt)) s += ' h';
+  return (v<0 ? '-' : '')+s;
+}
+function xlsCellText(cell){
+  var v = cell.value;
+  if(v==null || v==='') return '';
+  if(v instanceof Date) return '00/00/0000';
+  if(typeof v==='number') return xlsNumText(v, cell.numFmt);
+  if(typeof v==='object'){
+    if(v.richText) return v.richText.map(function(t){ return t.text; }).join('');
+    if('result' in v) return typeof v.result==='number' ? xlsNumText(v.result, cell.numFmt) : String(v.result==null?'':v.result);
+    if(v.formula) return '';
+  }
+  return String(v);
+}
+function xlsAutoFit(ws, opts){
+  opts = opts || {};
+  var mins = ws.__mins || [], maxW = opts.max || 48, wrapMax = opts.wrapMax || 55;
+  var need = [], wraps = [];
+  ws.eachRow({ includeEmpty:false }, function(row){
+    row.eachCell({ includeEmpty:false }, function(cell){
+      if(cell.isMerged) return;
+      var s = xlsCellText(cell);
+      if(!s) return;
+      var len = Math.max.apply(null, s.split('\n').map(function(l){ return l.length; }));
+      var f = cell.font || {};
+      var w = len * ((f.size||10)/10) * (f.bold ? 1.1 : 1) + 3;
+      var c = cell.col;
+      if(cell.alignment && cell.alignment.wrapText){ wraps[c] = true; w = Math.min(w, wrapMax); }
+      if(!need[c] || w>need[c]) need[c] = w;
+    });
+  });
+  var count = Math.max(mins.length, need.length-1);
+  for(var c=1;c<=count;c++){
+    var w = Math.max(mins[c-1]||8, need[c]||0);
+    ws.getColumn(c).width = Math.round(Math.min(wraps[c] ? wrapMax : maxW, w)*10)/10;
+  }
+  /* Altura de renglones con texto que baja de línea (solo celdas no combinadas). */
+  ws.eachRow({ includeEmpty:false }, function(row){
+    var lines = 1;
+    row.eachCell({ includeEmpty:false }, function(cell){
+      if(cell.isMerged || !(cell.alignment && cell.alignment.wrapText)) return;
+      var s = xlsCellText(cell); if(!s) return;
+      var cw = ws.getColumn(cell.col).width || 10;
+      var n = s.split('\n').reduce(function(a,l){ return a + Math.max(1, Math.ceil(l.length / Math.max(6, cw-2))); }, 0);
+      if(n>lines) lines = n;
+    });
+    if(lines>1) row.height = Math.max(row.height||18, 14*lines+4);
+  });
+}
 
-  /* Agrupa por semana ISO, igual que Detalle de horas, para el subtotal. */
+/* ================= Excel export: gastos (semana + acumulado, ES/EN) =================
+   Igual que horas: al exportar se abre una ventana con dos archivos, la
+   semana seleccionada en Resumen y el acumulado del proyecto, en español o
+   inglés (se recuerda por proyecto). Mismo estilo que el reporte de horas.
+   Los subtotales llevan la etiqueta a la IZQUIERDA del monto. Fotos de
+   tickets en su propia hoja (solo las de ese archivo). En inglés se traducen
+   categorías conocidas y métodos de abono; notas y nombres van tal cual. */
+var XLS_MONEY = '"$"#,##0.00;-"$"#,##0.00;"–"';
+var XLS_FX = '0.0000';
+var GX_TXT = {
+  es: {
+    titleWeek:'REPORTE SEMANAL DE GASTOS', detWeek:function(n){ return 'DETALLE DE GASTOS · SEMANA '+n; },
+    titleMain:'CONTROL DE GASTOS Y ABONOS', titleDet:'DETALLE DE GASTOS POR SEMANA', titleSum:'RESUMEN SEMANAL POR CATEGORÍA (MXN)', titlePhotos:'TICKETS Y NOTAS',
+    secCatDay:'RESUMEN POR CATEGORÍA Y DÍA (MXN)', secByWeek:'RESUMEN DE GASTOS POR SEMANA', secAdv:'ABONOS RECIBIDOS', secBal:'SALDO',
+    totalSpent:'Total gastado (MXN)', category:'Categoría',
+    detCols:['Fecha','Día','Persona','Categoría','Moneda','Monto','T/C','Monto MXN','Nota','Comprobante'],
+    weekTotal:'TOTAL DE LA SEMANA', photo:'Foto',
+    mainCols:['Semana','Periodo','Total gastado (MXN)','Gastos registrados'], totalSpentCaps:'TOTAL GASTADO',
+    advCols:['Fecha','Monto','Método / Referencia','Nota'], noAdv:'Sin abonos registrados todavía.', totalAdv:'TOTAL ABONADO',
+    balSpent:'Total gastado', balAdv:'Total abonado', balance:'SALDO PENDIENTE POR COBRAR',
+    sheetDetW:'Detalle', sheetDet:'Detalle de gastos', sheetSum:'Resumen semanal', sheetPhotos:'Fotos',
+    fileWeek:function(p,n,a,b){ return 'Gastos_'+p+'_Semana'+n+'_'+a+'_al_'+b+'.xlsx'; },
+    fileTotal:function(p,d){ return 'Gastos_'+p+'_Acumulado_'+d+'.xlsx'; },
+    cat:function(c){ return c; }, method:function(m){ return m; }
+  },
+  en: {
+    titleWeek:'WEEKLY EXPENSE REPORT', detWeek:function(n){ return 'EXPENSE DETAIL · WEEK '+n; },
+    titleMain:'EXPENSES AND REIMBURSEMENTS', titleDet:'EXPENSE DETAIL BY WEEK', titleSum:'WEEKLY SUMMARY BY CATEGORY (MXN)', titlePhotos:'RECEIPTS',
+    secCatDay:'SUMMARY BY CATEGORY AND DAY (MXN)', secByWeek:'EXPENSES BY WEEK', secAdv:'REIMBURSEMENTS RECEIVED', secBal:'BALANCE',
+    totalSpent:'Total spent (MXN)', category:'Category',
+    detCols:['Date','Day','Person','Category','Currency','Amount','FX rate','Amount MXN','Note','Receipt'],
+    weekTotal:'WEEK TOTAL', photo:'Photo',
+    mainCols:['Week','Period','Total spent (MXN)','Expenses'], totalSpentCaps:'TOTAL SPENT',
+    advCols:['Date','Amount','Method / Reference','Note'], noAdv:'No reimbursements recorded yet.', totalAdv:'TOTAL REIMBURSED',
+    balSpent:'Total spent', balAdv:'Total reimbursed', balance:'BALANCE DUE',
+    sheetDetW:'Detail', sheetDet:'Expense detail', sheetSum:'Weekly summary', sheetPhotos:'Receipts',
+    fileWeek:function(p,n,a,b){ return 'Expenses_'+p+'_Week'+n+'_'+a+'_to_'+b+'.xlsx'; },
+    fileTotal:function(p,d){ return 'Expenses_'+p+'_Cumulative_'+d+'.xlsx'; },
+    cat:function(c){
+      var m = { 'Material eléctrico':'Electrical material', 'Material neumático':'Pneumatic material', 'Material mecánico':'Mechanical material',
+        'Gasolina':'Fuel', 'Hotel':'Hotel', 'Alimentos/Comidas':'Meals', 'Viáticos':'Per diem', 'Taxi / Estacionamiento':'Taxi / Parking',
+        'Autobús':'Bus', 'Casetas':'Tolls', 'Comisiones':'Bank fees' };
+      return m[c] || c;
+    },
+    method:function(x){ return ({ 'Transferencia':'Transfer', 'Depósito':'Deposit', 'Efectivo':'Cash' })[x] || x; }
+  }
+};
+function gxCat(e){ return canonicalCategory(e.category||'') || '—'; }
+function gxSum(arr){ return Math.round(arr.reduce(function(a,e){ return a+(e.mxn||0); }, 0)*100)/100; }
+function gxSort(arr){ return arr.slice().sort(function(a,b){ return a.date.localeCompare(b.date) || (a.createdAt||'').localeCompare(b.createdAt||''); }); }
+function gxCats(entries, order){
+  var seen = {}, out = [];
+  (order||[]).forEach(function(c){ c = canonicalCategory(c); if(!seen[c] && entries.some(function(e){ return gxCat(e)===c; })){ seen[c]=1; out.push(c); } });
+  entries.forEach(function(e){ var c = gxCat(e); if(!seen[c]){ seen[c]=1; out.push(c); } });
+  return out;
+}
+function gxPeople(entries){
+  var seen = {}, out = [];
+  entries.forEach(function(e){ var n = e.person||''; if(n && !seen[n]){ seen[n]=1; out.push(n); } });
+  return out;
+}
+function gxSheet(wb, name, mins, T){ var ws = hrsSheet(wb, name, mins, T); ws.__mins = mins; return ws; }
+var GX_DET_MINS = [12,11,16,20,9,12,9,14,26,13];
+function gxDetailRow(ws, e, idx, T, G){
+  var d = parseISODate(e.date);
+  var r = ws.addRow([hrsXlDate(e.date), T.days[(d.getDay()+6)%7], e.person||'', G.cat(gxCat(e)), e.currency||'MXN',
+    e.amount||0, (e.currency==='USD' ? (e.fx||0) : ''), e.mxn||0, e.note||'', e.photo ? G.photo : '']);
+  hrsBody(r, 10, idx%2===1);
+  r.getCell(1).numFmt = T.dateFmt;
+  [1,2,5,10].forEach(function(c){ hrsAlign(r.getCell(c), 'center'); });
+  hrsAlign(r.getCell(3), 'left', { indent:1 }); hrsAlign(r.getCell(4), 'left', { indent:1 });
+  r.getCell(6).numFmt = '#,##0.00'; hrsAlign(r.getCell(6), 'right');
+  r.getCell(7).numFmt = XLS_FX; hrsAlign(r.getCell(7), 'center');
+  r.getCell(8).numFmt = XLS_MONEY; hrsAlign(r.getCell(8), 'right');
+  r.getCell(8).font = hrsFont({ bold:true });
+  hrsAlign(r.getCell(9), 'left', { wrapText:true, indent:1 });
+  if(e.photo) r.getCell(10).font = hrsFont({ italic:true, color:{argb:XLS_NAVY} });
+  return r;
+}
+/* Renglón de total con la etiqueta pegada a la IZQUIERDA del monto (columna H). */
+function gxTotalLine(ws, label, formula, result, grand){
+  var r = ws.addRow([label,'','','','','','', { formula:formula, result:result }, '', '']);
+  ws.mergeCells(r.number,1,r.number,7);
+  if(grand) hrsTotalRow(r, 10);
+  else {
+    r.height = 19;
+    for(var c=1;c<=10;c++){
+      var sc = r.getCell(c);
+      sc.font = hrsFont({ bold:true, color:{argb:XLS_NAVY} });
+      sc.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} };
+      sc.border = { top:{style:'thin',color:{argb:XLS_NAVY}} };
+    }
+  }
+  hrsAlign(r.getCell(1), 'right', { indent:1 });
+  r.getCell(8).numFmt = XLS_MONEY; hrsAlign(r.getCell(8), 'right');
+  return r;
+}
+function gxPhotosSheet(wb, list, dimsById, project, T, G){
+  var withPhoto = gxSort(list.filter(function(e){ return !!e.photo; }));
+  if(!withPhoto.length) return;
+  var pic = hrsSheet(wb, G.sheetPhotos, [82], T);
+  pic.pageSetup.orientation = 'portrait';
+  hrsHeader(pic, 1, G.titlePhotos, project, [], 1);
+  withPhoto.forEach(function(e){
+    var caption = T.longDate(parseISODate(e.date))+'   ·   '+G.cat(gxCat(e))+'   ·   '+xlsNumText(e.amount||0,'#,##0.00')+' '+(e.currency||'MXN')+
+      (e.currency==='USD' ? '  ('+G.detCols[6]+' '+(e.fx||0)+' = '+xlsNumText(e.mxn||0, XLS_MONEY)+' MXN)' : '')+
+      (e.person ? '   ·   '+e.person : '')+(e.note ? '   ·   '+e.note : '');
+    var capRow = pic.addRow([caption]);
+    capRow.height = 20;
+    var cc = capRow.getCell(1);
+    cc.font = hrsFont({ bold:true, color:{argb:XLS_NAVY} });
+    cc.fill = { type:'pattern', pattern:'solid', fgColor:{argb:HRS_LABEL} };
+    cc.alignment = { vertical:'middle', indent:1, wrapText:true };
+    cc.border = hrsBorder();
+    var dims = dimsById[e.id] || { w:400, h:300 };
+    var targetW = 480, targetH = Math.round((dims.h||300) * targetW / (dims.w||400));
+    var m = /^data:image\/(\w+);base64,/.exec(e.photo||'');
+    var ext = (m && m[1]==='jpeg') ? 'jpeg' : (m ? m[1] : 'jpeg');
+    if(ext!=='png' && ext!=='jpeg' && ext!=='gif') ext = 'jpeg';
+    var imgId = wb.addImage({ base64: e.photo, extension: ext });
+    var at = pic.rowCount;
+    var rowsForImage = Math.max(2, Math.ceil(targetH/20)) + 1;
+    for(var k=0;k<rowsForImage;k++) pic.addRow([]);
+    pic.addImage(imgId, { tl:{ col:0.1, row: at + 0.1 }, ext:{ width: targetW, height: targetH } });
+    pic.addRow([]);
+  });
+}
+
+/* ---------- Archivo 1: gastos de una semana ---------- */
+function buildGastosWeekBook(project, entries, monday, catOrder, dimsById, lang){
+  var T = HRS_TXT[lang], G = GX_TXT[lang], sunday = addDays(monday,6), wk = isoWeekNumber(monday);
+  var total = gxSum(entries), cats = gxCats(entries, catOrder), people = gxPeople(entries);
+  var wb = new ExcelJS.Workbook(); wb.creator = 'Viáticos UX'; wb.created = new Date();
+  var N = 9;
+  var ws = gxSheet(wb, T.weekN(wk), [24,11,11,11,11,11,11,11,14], T);
+  var info = [
+    [T.project, project.name],
+    [T.plantReason, hrsPlantReason(project)],
+    [T.week, T.weekN(wk)+'   ·   '+T.range(T.longDate(monday), T.longDate(sunday))]
+  ];
+  if(people.length) info.push([T.staff, people.join(', ')]);
+  info.push([G.totalSpent, total, true, XLS_MONEY]);
+  hrsHeader(ws, N, G.titleWeek, project, info, 1);
+  hrsSection(ws, N, G.secCatDay);
+  var head = [G.category];
+  for(var i=0;i<7;i++) head.push(T.days[i]+'\n'+T.dayMonth(addDays(monday,i)));
+  head.push(T.total);
+  hrsHead(ws.addRow(head), N);
+  var first = ws.rowCount+1;
+  cats.forEach(function(cat, idx){
+    var vals = [G.cat(cat)];
+    for(var d=0; d<7; d++){
+      var iso = toISODate(addDays(monday,d));
+      vals.push(gxSum(entries.filter(function(e){ return e.date===iso && gxCat(e)===cat; })));
+    }
+    var r = ws.addRow(vals);
+    r.getCell(9).value = { formula:'SUM(B'+r.number+':H'+r.number+')', result: Math.round(vals.slice(1).reduce(function(a,b){ return a+b; },0)*100)/100 };
+    hrsBody(r, N, idx%2===1);
+    hrsAlign(r.getCell(1), 'left', { indent:1 });
+    for(var c=2;c<=9;c++){ r.getCell(c).numFmt = XLS_MONEY; hrsAlign(r.getCell(c), 'right'); }
+    r.getCell(9).font = hrsFont({ bold:true });
+  });
+  var last = ws.rowCount;
+  var tr = ws.addRow([T.TOTAL]);
+  for(var c2=2;c2<=9;c2++){
+    var L = hrsColL(c2), res = 0;
+    for(var rr=first; rr<=last; rr++){ var v = ws.getRow(rr).getCell(c2).value; res += (typeof v==='number' ? v : (v && v.result) || 0); }
+    tr.getCell(c2).value = { formula:'SUM('+L+first+':'+L+last+')', result: Math.round(res*100)/100 };
+  }
+  hrsTotalRow(tr, N);
+  hrsAlign(tr.getCell(1), 'left', { indent:1 });
+  for(var c3=2;c3<=9;c3++){ tr.getCell(c3).numFmt = XLS_MONEY; hrsAlign(tr.getCell(c3), 'right'); }
+
+  var det = gxSheet(wb, G.sheetDetW, GX_DET_MINS, T);
+  hrsHeader(det, 10, G.detWeek(wk), project, [
+    [T.week, T.range(T.longDate(monday), T.longDate(sunday))],
+    [G.totalSpent, total, true, XLS_MONEY]
+  ], 2);
+  var dh = det.addRow(G.detCols); hrsHead(dh, 10);
+  var f = det.rowCount+1;
+  gxSort(entries).forEach(function(e, idx){ gxDetailRow(det, e, idx, T, G); });
+  gxTotalLine(det, G.weekTotal, 'SUM(H'+f+':H'+det.rowCount+')', total, true);
+  det.views = [{ state:'frozen', ySplit:dh.number, showGridLines:false }];
+  det.pageSetup.printTitlesRow = dh.number+':'+dh.number;
+
+  gxPhotosSheet(wb, entries, dimsById, project, T, G);
+  wb.eachSheet(function(s){ if(s.name!==G.sheetPhotos) xlsAutoFit(s); });
+  return wb;
+}
+
+/* ---------- Archivo 2: gastos acumulados del proyecto ---------- */
+function buildGastosTotalBook(project, entries, advances, catOrder, dimsById, lang){
+  var T = HRS_TXT[lang], G = GX_TXT[lang];
   var weeks = {};
-  rows.forEach(function(e){
-    var d = parseISODate(e.date);
-    var mon = mondayOf(d);
-    var key = toISODate(mon);
-    if(!weeks[key]) weeks[key] = { monday: mon, sunday: addDays(mon,6), weekNum: isoWeekNumber(mon), entries: [] };
+  entries.forEach(function(e){
+    var mon = mondayOf(parseISODate(e.date)), key = toISODate(mon);
+    if(!weeks[key]) weeks[key] = { monday:mon, sunday:addDays(mon,6), weekNum:isoWeekNumber(mon), entries:[] };
     weeks[key].entries.push(e);
   });
-  var weekKeys = Object.keys(weeks).sort();
+  var keys = Object.keys(weeks).sort();
+  var total = gxSum(entries), cats = gxCats(entries, catOrder);
+  var advList = advances.slice().sort(function(a,b){ return a.date.localeCompare(b.date); });
+  var abonado = Math.round(advList.reduce(function(a,x){ return a+(x.amount||0); }, 0)*100)/100;
+  var sorted = gxSort(entries);
+  var periodo = T.range(T.longDate(parseISODate(sorted[0].date)), T.longDate(parseISODate(sorted[sorted.length-1].date)));
+  var wb = new ExcelJS.Workbook(); wb.creator = 'Viáticos UX'; wb.created = new Date();
 
+  /* Hoja Main: gastos por semana, abonos y saldo (con fórmulas). */
+  var M = 4;
+  var main = gxSheet(wb, 'Main', [26,26,20,26], T);
+  hrsHeader(main, M, G.titleMain, project, [
+    [T.project, project.name],
+    [T.plantReason, hrsPlantReason(project)],
+    [T.period, periodo+'   ·   '+T.weeks(keys.length)]
+  ], 1);
+  hrsSection(main, M, G.secByWeek);
+  var gh = main.addRow(G.mainCols); hrsHead(gh, M);
+  var g1 = main.rowCount+1;
+  keys.forEach(function(k, idx){
+    var wk = weeks[k];
+    var r = main.addRow([T.weekN(wk.weekNum), T.longDate(wk.monday)+' – '+T.longDate(wk.sunday), gxSum(wk.entries), wk.entries.length]);
+    hrsBody(r, M, idx%2===1);
+    hrsAlign(r.getCell(1), 'left', { indent:1 }); hrsAlign(r.getCell(2), 'center');
+    r.getCell(3).numFmt = XLS_MONEY; hrsAlign(r.getCell(3), 'right'); r.getCell(3).font = hrsFont({ bold:true });
+    hrsAlign(r.getCell(4), 'center');
+  });
+  var g2 = main.rowCount;
+  var gt = main.addRow([G.totalSpentCaps,'', { formula:'SUM(C'+g1+':C'+g2+')', result: total }, { formula:'SUM(D'+g1+':D'+g2+')', result: entries.length }]);
+  main.mergeCells(gt.number,1,gt.number,2);
+  hrsTotalRow(gt, M); hrsAlign(gt.getCell(1), 'right', { indent:1 });
+  gt.getCell(3).numFmt = XLS_MONEY; hrsAlign(gt.getCell(3), 'right'); hrsAlign(gt.getCell(4), 'center');
+  var gastoCell = 'C'+gt.number;
+
+  main.addRow([]).height = 12;
+  hrsSection(main, M, G.secAdv);
+  var ah = main.addRow(G.advCols); hrsHead(ah, M);
+  var a1 = main.rowCount+1;
+  if(advList.length){
+    advList.forEach(function(a, idx){
+      var r = main.addRow([hrsXlDate(a.date), a.amount||0, G.method(a.method||'')+(a.reference?' · '+a.reference:''), (a.person ? a.person+(a.note?' · ':'') : '')+(a.note||'')]);
+      hrsBody(r, M, idx%2===1);
+      r.getCell(1).numFmt = T.dateFmt; hrsAlign(r.getCell(1), 'center');
+      r.getCell(2).numFmt = XLS_MONEY; hrsAlign(r.getCell(2), 'right');
+      hrsAlign(r.getCell(3), 'left', { indent:1 }); hrsAlign(r.getCell(4), 'left', { indent:1, wrapText:true });
+    });
+  } else {
+    var nr = main.addRow([G.noAdv]);
+    main.mergeCells(nr.number,1,nr.number,M); hrsBody(nr, M, false);
+    hrsAlign(nr.getCell(1), 'center');
+  }
+  var a2 = main.rowCount;
+  var at = main.addRow([G.totalAdv, advList.length ? { formula:'SUM(B'+a1+':B'+a2+')', result: abonado } : 0, '', '']);
+  hrsTotalRow(at, M); hrsAlign(at.getCell(1), 'right', { indent:1 });
+  at.getCell(2).numFmt = XLS_MONEY; hrsAlign(at.getCell(2), 'right');
+  var abonoCell = 'B'+at.number;
+
+  main.addRow([]).height = 12;
+  hrsSection(main, M, G.secBal);
+  var s1 = main.addRow([G.balSpent, { formula: gastoCell, result: total }]);
+  var s2 = main.addRow([G.balAdv, { formula: abonoCell, result: abonado }]);
+  [s1,s2].forEach(function(r){
+    hrsBody(r, 2, false);
+    r.getCell(1).font = hrsFont({ bold:true, color:{argb:XLS_NAVY} });
+    r.getCell(1).fill = { type:'pattern', pattern:'solid', fgColor:{argb:HRS_LABEL} };
+    hrsAlign(r.getCell(1), 'left', { indent:1 });
+    r.getCell(2).numFmt = XLS_MONEY; hrsAlign(r.getCell(2), 'right');
+  });
+  var sr = main.addRow([G.balance, { formula:'B'+s1.number+'-B'+s2.number, result: Math.round((total-abonado)*100)/100 }]);
+  sr.height = 24;
+  for(var sc=1; sc<=2; sc++){
+    var cell = sr.getCell(sc);
+    cell.font = hrsFont({ bold:true, size:12, color:{argb:'FFFFFFFF'} });
+    cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_ORANGE} };
+    cell.border = hrsBorder(XLS_ORANGE);
+  }
+  hrsAlign(sr.getCell(1), 'left', { indent:1 });
+  sr.getCell(2).numFmt = XLS_MONEY; hrsAlign(sr.getCell(2), 'right');
+
+  /* Hoja Detalle de gastos: por semana, con subtotal a la izquierda del monto. */
+  var det = gxSheet(wb, G.sheetDet, GX_DET_MINS, T);
+  hrsHeader(det, 10, G.titleDet, project, [
+    [T.period, periodo],
+    [G.totalSpent, total, true, XLS_MONEY]
+  ], 2);
+  var dh = det.addRow(G.detCols); hrsHead(dh, 10);
+  var subs = [];
+  keys.forEach(function(k){
+    var wk = weeks[k];
+    var bar = det.addRow([T.weekN(wk.weekNum)+'   ·   '+T.longDate(wk.monday)+' – '+T.longDate(wk.sunday)]);
+    det.mergeCells(bar.number,1,bar.number,10); bar.height = 20;
+    var bc = bar.getCell(1);
+    bc.font = hrsFont({ bold:true, color:{argb:XLS_NAVY} });
+    bc.fill = { type:'pattern', pattern:'solid', fgColor:{argb:HRS_LABEL} };
+    bc.alignment = { vertical:'middle', indent:1 };
+    bc.border = { top:{style:'thin',color:{argb:XLS_NAVY}}, bottom:{style:'thin',color:{argb:HRS_GRID}} };
+    var f = det.rowCount+1;
+    gxSort(wk.entries).forEach(function(e, idx){ gxDetailRow(det, e, idx, T, G); });
+    var r = gxTotalLine(det, T.weekSub(wk.weekNum), 'SUM(H'+f+':H'+det.rowCount+')', gxSum(wk.entries), false);
+    subs.push('H'+r.number);
+    det.addRow([]).height = 6;
+  });
+  gxTotalLine(det, T.grandTotal, subs.join('+'), total, true);
+  det.views = [{ state:'frozen', ySplit:dh.number, showGridLines:false }];
+  det.pageSetup.printTitlesRow = dh.number+':'+dh.number;
+
+  /* Hoja Resumen semanal: semana × categoría, como el concentrado original. */
+  var widths = [10,12,12];
+  cats.forEach(function(){ widths.push(13); });
+  widths.push(14);
+  var C = widths.length;
+  var sum = gxSheet(wb, G.sheetSum, widths, T);
+  hrsHeader(sum, C, G.titleSum, project, [
+    [T.period, periodo],
+    [G.totalSpent, total, true, XLS_MONEY]
+  ], 2);
+  var sh = sum.addRow([T.week, T.from, T.to].concat(cats.map(G.cat)).concat([T.total])); hrsHead(sh, C);
+  var s1r = sum.rowCount+1;
+  keys.forEach(function(k, idx){
+    var wk = weeks[k];
+    var vals = [wk.weekNum, hrsXlDate(toISODate(wk.monday)), hrsXlDate(toISODate(wk.sunday))];
+    cats.forEach(function(cat){ vals.push(gxSum(wk.entries.filter(function(e){ return gxCat(e)===cat; }))); });
+    var r = sum.addRow(vals);
+    r.getCell(C).value = { formula:'SUM('+hrsColL(4)+r.number+':'+hrsColL(C-1)+r.number+')', result: gxSum(wk.entries) };
+    hrsBody(r, C, idx%2===1);
+    hrsAlign(r.getCell(1), 'center');
+    r.getCell(2).numFmt = T.dateFmt; r.getCell(3).numFmt = T.dateFmt;
+    hrsAlign(r.getCell(2), 'center'); hrsAlign(r.getCell(3), 'center');
+    for(var c=4;c<=C;c++){ r.getCell(c).numFmt = XLS_MONEY; hrsAlign(r.getCell(c), 'right'); }
+    r.getCell(C).font = hrsFont({ bold:true });
+  });
+  var s2r = sum.rowCount;
+  var stt = sum.addRow([T.grandTotal]);
+  sum.mergeCells(stt.number,1,stt.number,3);
+  for(var c4=4;c4<=C;c4++){
+    var L = hrsColL(c4), res = 0;
+    for(var q=s1r; q<=s2r; q++){ var v = sum.getRow(q).getCell(c4).value; res += (typeof v==='number' ? v : (v && v.result) || 0); }
+    stt.getCell(c4).value = { formula:'SUM('+L+s1r+':'+L+s2r+')', result: Math.round(res*100)/100 };
+  }
+  hrsTotalRow(stt, C); hrsAlign(stt.getCell(1), 'right', { indent:1 });
+  for(var c5=4;c5<=C;c5++){ stt.getCell(c5).numFmt = XLS_MONEY; hrsAlign(stt.getCell(c5), 'right'); }
+  sum.views = [{ state:'frozen', ySplit:sh.number, showGridLines:false }];
+
+  gxPhotosSheet(wb, entries, dimsById, project, T, G);
+  wb.eachSheet(function(s){ if(s.name!==G.sheetPhotos) xlsAutoFit(s); });
+  return wb;
+}
+
+function exportGastosXLSX(project){
+  if(typeof ExcelJS==='undefined'){ alertBanner('No se pudo cargar el generador de Excel (revisa tu conexión).'); return; }
+  var rows = state.expenses.filter(function(e){ return e.projectId===project.id; });
+  if(!rows.length){ alertBanner('Este proyecto no tiene gastos registrados.'); return; }
+  var advances = state.advances.filter(function(a){ return a.projectId===project.id; });
+  var monday = mondayOf(state.weekStart), sunday = addDays(monday,6), wk = isoWeekNumber(monday);
+  var from = toISODate(monday), to = toISODate(sunday);
+  var weekRows = rows.filter(function(e){ return e.date>=from && e.date<=to; });
+  var catOrder = categoriesFor(project);
+  var safe = project.name.replace(/[^a-z0-9]+/gi,'_');
   var withPhoto = rows.filter(function(e){ return !!e.photo; });
-
-  /* Resuelve las dimensiones de todas las fotos ANTES de construir el
-     workbook, porque ExcelJS no es asíncrono: no se pueden intercalar
-     llamadas await entre addRow/addImage sin arriesgar el orden de filas. */
+  /* Dimensiones de todas las fotos antes de armar los libros (ExcelJS las
+     necesita al insertar cada imagen). Se preparan ambos idiomas por
+     adelantado para que cada botón descargue al instante con el toque. */
   Promise.all(withPhoto.map(function(e){ return getImageDims(e.photo); })).then(function(dimsList){
-    var wb = new ExcelJS.Workbook();
-    wb.creator = 'Viáticos UX';
-    wb.created = new Date();
-
-    /* ---- Hoja "Main": resumen de gastos por semana + abonos recibidos +
-       saldo pendiente, igual que la hoja principal de tu archivo actual.
-       Se deja como primera pestaña. Los totales usan fórmulas reales de
-       Excel (no solo el valor calculado), para que si luego editas algo a
-       mano el saldo se recalcule solo. ---- */
-    var main = wb.addWorksheet('Main');
-    var mainCols = [ { key:'a', width:24 }, { key:'b', width:17 }, { key:'c', width:19 }, { key:'d', width:24 } ];
-    main.columns = mainCols;
-    addSheetHeader(main, mainCols.length, project, 'CONTROL DE ABONOS DE GASTOS COSTEADOS');
-
-    var gHeaderRow = main.addRow({ a:'Semana', b:'Periodo', c:'Total Gastado', d:'Hoja de referencia' });
-    styleColumnHeaderRow(gHeaderRow, mainCols.length);
-    var firstGastoDataRow = gHeaderRow.number + 1;
-    weekKeys.forEach(function(key){
-      var wk = weeks[key];
-      var totalMXN = wk.entries.reduce(function(a,e){ return a+(e.mxn||0); }, 0);
-      var r = main.addRow({ a:'Semana '+wk.weekNum, b: shortDate(wk.monday)+' al '+shortDate(wk.sunday), c: totalMXN, d:'Detalle de gastos' });
-      r.getCell('c').numFmt = '#,##0.00';
+    var dimsById = {};
+    withPhoto.forEach(function(e, i){ dimsById[e.id] = dimsList[i]; });
+    var jobs = [];
+    ['es','en'].forEach(function(lang){
+      var G = GX_TXT[lang];
+      if(weekRows.length) jobs.push({ lang:lang, kind:'week', wb: buildGastosWeekBook(project, weekRows, monday, catOrder, dimsById, lang), name: G.fileWeek(safe, wk, from, to) });
+      jobs.push({ lang:lang, kind:'total', wb: buildGastosTotalBook(project, rows, advances, catOrder, dimsById, lang), name: G.fileTotal(safe, todayISO()) });
     });
-    var lastGastoDataRow = main.rowCount;
-    var gastoTotalRow = main.addRow({ b:'TOTAL GASTADO ACUMULADO', c:{ formula: 'SUM(C'+firstGastoDataRow+':C'+lastGastoDataRow+')' } });
-    gastoTotalRow.font = { bold:true };
-    gastoTotalRow.getCell('c').numFmt = '#,##0.00';
-    gastoTotalRow.eachCell({ includeEmpty:true }, function(cell){ cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} }; });
-    var gastoTotalCellAddr = 'C'+gastoTotalRow.number;
-
-    main.addRow([]);
-    addSectionBar(main, mainCols.length, 'ABONOS RECIBIDOS');
-    var advancesList = state.advances.filter(function(a){ return a.projectId===project.id; }).sort(function(a,b){ return a.date.localeCompare(b.date); });
-    var aHeaderRow = main.addRow({ a:'Fecha', b:'Monto', c:'Método / Referencia', d:'Nota' });
-    styleColumnHeaderRow(aHeaderRow, mainCols.length);
-    var firstAbonoDataRow = aHeaderRow.number + 1;
-    if(advancesList.length){
-      advancesList.forEach(function(a){
-        var r = main.addRow({ a:a.date, b:a.amount||0, c:(a.method||'')+(a.reference?' · '+a.reference:''), d:a.note||'' });
-        r.getCell('b').numFmt = '#,##0.00';
+    return Promise.all(jobs.map(function(j){ return j.wb.xlsx.writeBuffer(); })).then(function(buffers){
+      var files = { es:[], en:[] };
+      buffers.forEach(function(buf, i){
+        var j = jobs[i];
+        files[j.lang].push({ kind:j.kind, name:j.name, blob: new Blob([buf], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }) });
       });
-    } else {
-      main.addRow({ a:'Sin abonos registrados todavía.' });
-    }
-    var lastAbonoDataRow = main.rowCount;
-    var abonoTotalRow = main.addRow({ a:'TOTAL ABONADO', b: advancesList.length ? { formula: 'SUM(B'+firstAbonoDataRow+':B'+lastAbonoDataRow+')' } : 0 });
-    abonoTotalRow.font = { bold:true };
-    abonoTotalRow.getCell('b').numFmt = '#,##0.00';
-    abonoTotalRow.eachCell({ includeEmpty:true }, function(cell){ cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} }; });
-    var abonoTotalCellAddr = 'B'+abonoTotalRow.number;
-
-    main.addRow([]);
-    addSectionBar(main, mainCols.length, 'SALDO');
-    var saldoR1 = main.addRow({ a:'Total Gastado Acumulado', b:{ formula: gastoTotalCellAddr } });
-    saldoR1.getCell('b').numFmt = '#,##0.00';
-    var saldoR2 = main.addRow({ a:'Total Abonado', b:{ formula: abonoTotalCellAddr } });
-    saldoR2.getCell('b').numFmt = '#,##0.00';
-    var saldoRow = main.addRow({ a:'SALDO PENDIENTE POR COBRAR', b:{ formula: 'B'+saldoR1.number+'-B'+saldoR2.number } });
-    saldoRow.font = { bold:true, size:12, color:{argb:'FFFFFFFF'} };
-    saldoRow.getCell('b').numFmt = '#,##0.00';
-    saldoRow.eachCell({ includeEmpty:true }, function(cell){ cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_ORANGE} }; cell.font = { bold:true, color:{argb:'FFFFFFFF'} }; });
-    main.views = [{ state:'frozen', ySplit:6 }];
-
-    /* ---- Hoja 1: Detalle de gastos, con subtotal al cierre de cada semana ---- */
-    var det = wb.addWorksheet('Detalle de gastos');
-    var detCols = [
-      { key:'week', width:9 }, { key:'day', width:10 }, { key:'date', width:13 },
-      { key:'category', width:22 }, { key:'currency', width:9 }, { key:'amount', width:12 },
-      { key:'fx', width:9 }, { key:'mxn', width:13 }, { key:'note', width:30 }, { key:'photo', width:10 }
-    ];
-    det.columns = detCols;
-    addSheetHeader(det, detCols.length, project, 'DETALLE DE GASTOS POR SEMANA');
-    var detHeaderRow = det.addRow({ week:'Semana', day:'Día', date:'Fecha', category:'Categoría', currency:'Moneda', amount:'Monto', fx:'T/C', mxn:'Monto MXN', note:'Nota', photo:'Foto' });
-    styleColumnHeaderRow(detHeaderRow, detCols.length);
-
-    var grandTotalMXN = 0;
-    weekKeys.forEach(function(key){
-      var wk = weeks[key];
-      var list = wk.entries.slice().sort(function(a,b){ return a.date.localeCompare(b.date); });
-      list.forEach(function(e){
-        var d = parseISODate(e.date);
-        var dayName = WEEKDAYS[(d.getDay()+6)%7];
-        var row = det.addRow({
-          week: wk.weekNum, day: dayName, date: e.date,
-          category: e.category||'', currency: e.currency||'MXN',
-          amount: e.amount||0, fx: e.fx||1, mxn: e.mxn||0,
-          note: e.note||'', photo: e.photo ? 'Ver hoja Fotos' : ''
-        });
-        row.getCell('amount').numFmt = '#,##0.00';
-        row.getCell('mxn').numFmt = '#,##0.00';
-        if(e.photo) row.getCell('photo').font = { italic:true, color:{argb:'FF1F3864'} };
-      });
-      var totalMXN = list.reduce(function(a,e){ return a+(e.mxn||0); }, 0);
-      grandTotalMXN += totalMXN;
-      var totalRow = det.addRow({ note:'Total semana '+wk.weekNum+':', mxn: totalMXN });
-      totalRow.font = { bold:true };
-      totalRow.getCell('mxn').numFmt = '#,##0.00';
-      totalRow.eachCell({ includeEmpty:true }, function(cell){
-        cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} };
-        cell.border = { top:{style:'thin', color:{argb:'FFAAAAAA'}} };
-      });
+      openModal('hoursFiles', { title:'Reporte de gastos listo', files: files, lang: hrsLangGet(project.id), pid: project.id, week: wk, weekEmpty: !weekRows.length, emptyWhat:'gastos', project: project.name });
     });
-    var grandRowDet = det.addRow({ note:'TOTAL GENERAL:', mxn: grandTotalMXN });
-    grandRowDet.font = { bold:true };
-    grandRowDet.getCell('mxn').numFmt = '#,##0.00';
-    grandRowDet.eachCell({ includeEmpty:true }, function(cell){ cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} }; });
-    det.views = [{ state:'frozen', ySplit:6 }];
-
-    /* ---- Hoja 2: Resumen semanal ---- */
-    var sum = wb.addWorksheet('Resumen semanal');
-    var sumCols = [ { key:'week', width:9 }, { key:'from', width:13 }, { key:'to', width:13 }, { key:'total', width:16 } ];
-    sum.columns = sumCols;
-    addSheetHeader(sum, sumCols.length, project, 'RESUMEN SEMANAL DE GASTOS');
-    var sumHeaderRow = sum.addRow({ week:'Semana', from:'Del', to:'Al', total:'Total MXN' });
-    styleColumnHeaderRow(sumHeaderRow, sumCols.length);
-    weekKeys.forEach(function(key){
-      var wk = weeks[key];
-      var totalMXN = wk.entries.reduce(function(a,e){ return a+(e.mxn||0); }, 0);
-      var r = sum.addRow({ week: wk.weekNum, from: toISODate(wk.monday), to: toISODate(wk.sunday), total: totalMXN });
-      r.getCell('total').numFmt = '#,##0.00';
-      r.getCell('total').font = { bold:true };
-    });
-    var grandRowSum = sum.addRow({ to:'TOTAL GENERAL', total: grandTotalMXN });
-    grandRowSum.font = { bold:true };
-    grandRowSum.getCell('total').numFmt = '#,##0.00';
-    grandRowSum.eachCell({ includeEmpty:true }, function(cell){ cell.fill = { type:'pattern', pattern:'solid', fgColor:{argb:XLS_TOTAL_TINT} }; });
-    sum.views = [{ state:'frozen', ySplit:6 }];
-
-    /* ---- Hoja 3: Fotos de tickets/notas, una debajo de otra con su ficha ---- */
-    if(withPhoto.length){
-      var pic = wb.addWorksheet('Fotos');
-      pic.columns = [ { key:'a', width:80 } ];
-      addSheetHeader(pic, 1, project, 'TICKETS Y NOTAS (SIN FACTURA)');
-      var picHeaderRow = pic.addRow({ a:'Comprobante' });
-      styleColumnHeaderRow(picHeaderRow, 1);
-
-      var sortedPhotoIdx = withPhoto.map(function(e,i){ return i; })
-        .sort(function(i,j){ return withPhoto[i].date.localeCompare(withPhoto[j].date); });
-
-      sortedPhotoIdx.forEach(function(i){
-        var e = withPhoto[i];
-        var dims = dimsList[i];
-        /* Ficha de texto: fecha, categoría, monto, nota. */
-        var caption = e.date+'   ·   '+(e.category||'')+'   ·   '+
-          (e.amount||0)+' '+(e.currency||'MXN')+(e.fx&&e.fx!==1 ? ' (T/C '+e.fx+', '+(e.mxn||0).toFixed(2)+' MXN)' : '') +
-          (e.note ? '   ·   '+e.note : '');
-        var capRow = pic.addRow({ a: caption });
-        capRow.font = { bold:true, size:10.5 };
-        capRow.getCell(1).fill = { type:'pattern', pattern:'solid', fgColor:{argb:'FFF2F2F2'} };
-
-        /* Escala la imagen a un ancho fijo manteniendo proporción, para que
-           quepa cómoda en la columna sin distorsionarse. */
-        var targetW = 480;
-        var scale = targetW / (dims.w||400);
-        var targetH = Math.round((dims.h||300) * scale);
-        var m = /^data:image\/(\w+);base64,/.exec(e.photo||'');
-        var ext = (m && m[1]==='jpeg') ? 'jpeg' : (m ? m[1] : 'jpeg');
-        if(ext!=='png' && ext!=='jpeg' && ext!=='gif') ext = 'jpeg';
-        var imgId = wb.addImage({ base64: e.photo, extension: ext });
-        var imgRowIndex = pic.rowCount; /* fila justo debajo de la ficha, 0-based para addImage */
-        /* 20px es la altura real de fila por default en Excel (15pt); se
-           deja solo 1 fila de colchón (no 2) para que quede un respiro
-           visible sin dejar tanto espacio en blanco de más. */
-        var rowsForImage = Math.max(2, Math.ceil(targetH/20)) + 1;
-        for(var r=0;r<rowsForImage;r++) pic.addRow([]);
-        pic.addImage(imgId, { tl:{ col:0.1, row: imgRowIndex + 0.1 }, ext:{ width: targetW, height: targetH } });
-        pic.addRow([]); /* espacio entre comprobantes */
-      });
-      pic.views = [{ state:'frozen', ySplit:6 }];
-    }
-
-    wb.xlsx.writeBuffer().then(function(buffer){
-      var blob = new Blob([buffer], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      var filename = 'Gastos_'+project.name.replace(/[^a-z0-9]+/gi,'_')+'_'+todayISO()+'.xlsx';
-      downloadBlobFile(blob, filename);
-    }).catch(function(err){ console.error(err); alertBanner('No se pudo generar el archivo de Excel.'); });
   }).catch(function(err){ console.error(err); alertBanner('No se pudo generar el archivo de Excel.'); });
 }
 
@@ -2074,38 +2330,54 @@ function renderOnboarding(){
 }
 
 /* ================= Tab: Gastos ================= */
+/* Lee lo capturado en el formulario de nuevo gasto (si está en pantalla). */
+function expFormSnapshot(){
+  var dEl = document.getElementById('expDate');
+  if(!dEl) return null;
+  var g = function(id){ var el = document.getElementById(id); return el ? el.value : undefined; };
+  return { pid: dEl.getAttribute('data-pid'), date: dEl.value, category: g('expCategory'), person: g('expPerson'),
+           amount: g('expAmount'), note: g('expNote'), fx: (state.fxManual ? g('expFx') : undefined) };
+}
 function renderGastos(){
   var p = selectedProject();
   if(!p) return emptyState('none','Selecciona un proyecto','Elige un proyecto arriba para registrar gastos.');
   var cats = categoriesFor(p);
   var cur = state.expenseCurrency;
+  /* Conserva lo ya capturado cuando el formulario se vuelve a dibujar (al
+     cambiar MXN/USD, al sincronizar con la nube o después de guardar). Antes
+     la fecha regresaba a hoy y la moneda a MXN. Tras guardar solo se limpian
+     monto y nota; fecha, moneda, categoría y persona se quedan para el
+     siguiente gasto. */
+  var dr = expFormSnapshot() || {};
+  if(dr.pid && dr.pid!==p.id) dr = { date: dr.date };
+  if(state.expFormClear){ dr.amount = ''; dr.note = ''; state.expFormClear = false; }
 
   var html = '<div class="card">';
   html += '<div class="section-title" style="margin-top:0;">Nuevo gasto · '+esc(p.name)+'</div>';
   html += '<div class="field-row">';
-  html += '<div class="field"><label>Fecha</label><input class="input" type="date" id="expDate" value="'+todayISO()+'"></div>';
+  html += '<div class="field"><label>Fecha</label><input class="input" type="date" id="expDate" data-pid="'+esc(p.id)+'" value="'+esc(dr.date||todayISO())+'"></div>';
   html += '<div class="field"><label>Moneda</label><div class="segmented"><button type="button" class="'+(cur==='MXN'?'active':'')+'" data-set-currency="MXN">MXN</button><button type="button" class="'+(cur==='USD'?'active':'')+'" data-set-currency="USD">USD</button></div></div>';
   html += '</div>';
 
   var gPeople = peopleFor(p);
   if(isStaffRole(p) && gPeople.length>1){
-    html += '<div class="field" style="margin-top:10px;"><label>Gasto de</label><select class="input" id="expPerson">'+gPeople.map(function(n){ return '<option value="'+esc(n)+'" '+(n===myName(p)?'selected':'')+'>'+esc(n)+'</option>'; }).join('')+'</select></div>';
+    html += '<div class="field" style="margin-top:10px;"><label>Gasto de</label><select class="input" id="expPerson">'+gPeople.map(function(n){ return '<option value="'+esc(n)+'" '+((dr.person ? n===dr.person : n===myName(p))?'selected':'')+'>'+esc(n)+'</option>'; }).join('')+'</select></div>';
   }
   html += '<div class="field" style="margin-top:10px;"><label>Categoría</label><select class="input" id="expCategory">';
-  cats.forEach(function(c){ html += '<option value="'+esc(c)+'">'+esc(c)+'</option>'; });
+  cats.forEach(function(c){ html += '<option value="'+esc(c)+'"'+(c===dr.category?' selected':'')+'>'+esc(c)+'</option>'; });
   html += '</select></div>';
 
   html += '<div class="field-row" style="margin-top:10px;">';
-  html += '<div class="field"><label>Monto ('+cur+')</label><input class="input num" type="number" inputmode="decimal" step="0.01" min="0" id="expAmount" placeholder="0.00"></div>';
+  html += '<div class="field"><label>Monto ('+cur+')</label><input class="input num" type="number" inputmode="decimal" step="0.01" min="0" id="expAmount" placeholder="0.00" value="'+esc(dr.amount||'')+'"></div>';
   if(cur==='USD'){
-    html += '<div class="field"><label>T/C (MXN por USD)</label><input class="input num" type="number" inputmode="decimal" step="0.0001" min="0" id="expFx" value="'+(p.lastFx||17.3)+'"><div class="hint" id="expFxHint"></div></div>';
+    html += '<div class="field"><label>T/C (MXN por USD)</label><input class="input num" type="number" inputmode="decimal" step="0.0001" min="0" id="expFx" value="'+esc(dr.fx || p.lastFx || 17.3)+'"><div class="hint" id="expFxHint"></div></div>';
   }
   html += '</div>';
   if(cur==='USD'){
     html += '<div class="fx-preview" id="fxPreview" style="margin-top:8px;">Equivalente: <b>$0.00 MXN</b></div>';
   }
 
-  html += '<div class="field" style="margin-top:10px;"><label>Nota (opcional)</label><input class="input" type="text" id="expNote" placeholder="Ej. Ticket Pemex #4471" maxlength="140"></div>';
+  html += '<div class="field" style="margin-top:10px;"><label>Nota (opcional)</label><input class="input" type="text" id="expNote" placeholder="Ej. Ticket Pemex #4471" maxlength="140" value="'+esc(dr.note||'')+'"></div>';
   html += '<div class="field" style="margin-top:10px;"><label>Foto del ticket/nota o captura de factura (opcional)</label><input class="input" type="file" accept="image/*" id="expPhotoInput"><div class="hint" style="margin-top:6px;">Factura: adjunta solo una captura de la primera página y envía la factura completa por correo electrónico.</div></div>';
   html += '<div id="expPhotoPreviewWrap" style="'+(pendingExpensePhoto?'':'display:none;')+'margin-top:8px;">';
   html += '<img id="expPhotoPreview" src="'+(pendingExpensePhoto||'')+'" style="max-width:100%;max-height:160px;border-radius:8px;border:1px solid var(--border);display:block;">';
@@ -2401,7 +2673,7 @@ function renderResumen(){
     if(admin) html += '<button class="btn sm" data-open-modal="editProject" data-project="'+p.id+'">Editar</button>';
     if(fbMode() && admin) html += '<button class="btn sm" data-open-modal="team" data-project="'+p.id+'">Equipo e invitaciones</button>';
     html += '<button class="btn sm" data-export-csv="'+p.id+'">Exportar CSV</button>';
-    html += '<button class="btn sm" data-export-gastos-xlsx="'+p.id+'">Exportar gastos (Excel)</button>';
+    html += '<button class="btn sm" data-export-gastos-xlsx="'+p.id+'">Exportar gastos (Excel): semana '+isoWeekNumber(state.weekStart)+' + acumulado</button>';
     html += '<button class="btn sm" data-export-hours="'+p.id+'">Exportar horas (Excel): semana '+isoWeekNumber(state.weekStart)+' + acumulado</button>';
     html += '</div>';
     if(fbMode() && isStaffRole(p)) html += personTable(p, expenses, advances);
@@ -3371,7 +3643,8 @@ document.addEventListener('click', function(e){
     }).then(function(){
       if(cur==='USD') updateRecord('projects', p.id, {lastFx: fx});
       alertBanner('Gasto guardado.');
-      state.expenseCurrency='MXN';
+      /* La moneda elegida se queda activa para el siguiente gasto. */
+      state.expFormClear = true;
       pendingExpensePhoto = null;
       render();
     }).catch(function(err){
