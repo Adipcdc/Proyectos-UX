@@ -513,7 +513,7 @@ table.pivot td.zero{ color:var(--text-faint); }
 /* Versión visible en la tarjeta "Cuenta" y en la ventana del reporte de horas,
    para saber si el teléfono ya cargó la última publicación (GitHub Pages deja
    que el navegador guarde la página hasta 10 minutos). */
-var APP_VERSION = 'v29b · 22-nov-2026';
+var APP_VERSION = 'v30 · 14-dic-2026';
 var BANXICO_TOKEN = '5840a49bd275863bff4b9a18e9254751d46ea271c07de125104b822fda3da504';
 
 var FIREBASE_CONFIG = {
@@ -588,7 +588,8 @@ var PERSON_PALETTE = ['#5B8DEF','#E0A354','#4FB286','#C77DC0','#E2725B','#4FA8C9
 
 var dbCap = null;
 var usingLocal = false;
-var pendingExpensePhoto = null; /* dataURL de la foto elegida para el próximo gasto a guardar */
+var pendingExpensePhotos = []; /* dataURLs de las fotos elegidas para el próximo gasto a guardar */
+var photosBusy = 0; /* fotos que todavía se están comprimiendo (formulario de nuevo gasto) */
 
 /* ================= Utilities ================= */
 function uid(){ return 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
@@ -625,38 +626,91 @@ function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g, function(c){ 
    resolución y calidad en pasos hasta que el resultado sea razonablemente
    chico; si ni así cabe, rechaza para que la UI avise en vez de guardar
    algo que luego falle al sincronizar. */
-function compressImageFile(file){
+function compressImageFile(file, target){
   return new Promise(function(resolve, reject){
     var reader = new FileReader();
     reader.onerror = function(){ reject(new Error('read_failed')); };
-    reader.onload = function(){
-      var img = new Image();
-      img.onerror = function(){ reject(new Error('decode_failed')); };
-      img.onload = function(){
-        /* Márgenes más estrictos que antes: una foto tomada directamente con
-           la cámara del celular (varios MB) pasaba la compresión pero el
-           documento completo (foto + demás campos) quedaba tan pegado al
-           límite de 1 MB de Firestore que el guardado fallaba en silencio.
-           Bajamos el objetivo y el tope máximo para dejar margen real. */
-        var steps = [[1400,0.72],[1200,0.55],[1000,0.42],[800,0.32],[650,0.25],[500,0.2],[380,0.18]];
-        var dataUrl = null;
-        for(var i=0;i<steps.length;i++){
-          var maxDim = steps[i][0], quality = steps[i][1];
-          var scale = Math.min(1, maxDim/Math.max(img.width, img.height));
-          var cw = Math.max(1, Math.round(img.width*scale)), ch = Math.max(1, Math.round(img.height*scale));
-          var canvas = document.createElement('canvas');
-          canvas.width = cw; canvas.height = ch;
-          canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
-          dataUrl = canvas.toDataURL('image/jpeg', quality);
-          if(dataUrl.length <= 480000) break;
-        }
-        if(!dataUrl || dataUrl.length > 700000){ reject(new Error('too_large')); return; }
-        resolve(dataUrl);
-      };
-      img.src = reader.result;
-    };
+    reader.onload = function(){ compressImageSrc(reader.result, target).then(resolve, reject); };
     reader.readAsDataURL(file);
   });
+}
+function compressImageSrc(src, target){
+  target = target || 480000;
+  return new Promise(function(resolve, reject){
+    var img = new Image();
+    img.onerror = function(){ reject(new Error('decode_failed')); };
+    img.onload = function(){
+      /* Firestore limita cada documento a 1 MB: se baja tamaño y calidad por
+         pasos hasta quedar por debajo del objetivo, con margen real. */
+      var steps = [[1400,0.72],[1200,0.55],[1000,0.42],[800,0.32],[650,0.25],[500,0.2],[380,0.18]];
+      var dataUrl = null;
+      for(var i=0;i<steps.length;i++){
+        var maxDim = steps[i][0], quality = steps[i][1];
+        var scale = Math.min(1, maxDim/Math.max(img.width, img.height));
+        var cw = Math.max(1, Math.round(img.width*scale)), ch = Math.max(1, Math.round(img.height*scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = cw; canvas.height = ch;
+        canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if(dataUrl.length <= target) break;
+      }
+      if(!dataUrl || dataUrl.length > target){ reject(new Error('too_large')); return; }
+      resolve(dataUrl);
+    };
+    img.src = src;
+  });
+}
+/* ---- Varias fotos por gasto ----
+   La primera se guarda en `photo` (igual que siempre) y las demás en
+   `photosMore`, dentro del mismo documento. Como el documento no puede pasar
+   de 1 MB, todas juntas se mantienen en 900 000 caracteres: al agregar más
+   fotos se recomprimen solo las que exceden su parte. */
+var MAX_PHOTOS = 4, PHOTOS_BUDGET = 900000;
+function expPhotos(e){ return [e && e.photo].concat((e && e.photosMore) || []).filter(Boolean); }
+function photoFields(arr){ return { photo: arr[0] || null, photosMore: arr.slice(1) }; }
+function fitPhotos(arr){
+  var sum = arr.reduce(function(a,x){ return a+x.length; }, 0);
+  if(sum <= PHOTOS_BUDGET) return Promise.resolve(arr.slice());
+  var per = Math.floor(PHOTOS_BUDGET/arr.length);
+  return Promise.all(arr.map(function(x){ return x.length<=per ? x : compressImageSrc(x, per); }));
+}
+/* Agrega los archivos elegidos a `current`. Devuelve { photos, skipped, failed }. */
+function addPhotoFiles(current, fileList){
+  var files = Array.prototype.slice.call(fileList||[]);
+  var take = files.slice(0, Math.max(0, MAX_PHOTOS-current.length));
+  var failed = 0;
+  return Promise.all(take.map(function(f){
+    return compressImageFile(f).catch(function(err){ console.error(err); failed++; return null; });
+  })).then(function(list){
+    return fitPhotos(current.concat(list.filter(Boolean)));
+  }).then(function(photos){ return { photos: photos, skipped: files.length-take.length, failed: failed }; });
+}
+function photoResultMsg(r){
+  var m = [];
+  if(r.failed) m.push(r.failed===1 ? 'Una foto no se pudo procesar; intenta con otra.' : r.failed+' fotos no se pudieron procesar; intenta con otras.');
+  if(r.skipped) m.push('Máximo '+MAX_PHOTOS+' fotos por gasto: '+(r.skipped===1?'una no se agregó.':r.skipped+' no se agregaron.'));
+  return m.join(' ');
+}
+function photoThumbsHtml(arr, removeAttr){
+  return arr.map(function(src, i){
+    return '<div style="position:relative;"><img src="'+src+'" data-photo-zoom="1" alt="Foto '+(i+1)+'" style="height:120px;max-width:100%;border-radius:8px;border:1px solid var(--border);display:block;cursor:zoom-in;">'+
+      '<button type="button" '+removeAttr+'="'+i+'" aria-label="Quitar foto '+(i+1)+'" style="position:absolute;top:4px;right:4px;width:28px;height:28px;border-radius:50%;border:none;background:rgba(0,0,0,.7);color:#fff;font-size:14px;line-height:1;cursor:pointer;">✕</button></div>';
+  }).join('');
+}
+function drawExpPhotos(msg){
+  var wrap = document.getElementById('expPhotoThumbs');
+  if(wrap) wrap.innerHTML = photoThumbsHtml(pendingExpensePhotos, 'data-exp-photo-remove');
+  var hint = document.getElementById('expPhotoHint');
+  if(hint) hint.textContent = photosBusy ? 'Procesando fotos…' : (msg || '');
+  var input = document.getElementById('expPhotoInput');
+  if(input) input.disabled = !!photosBusy || pendingExpensePhotos.length>=MAX_PHOTOS;
+}
+function showPhotoZoom(src){
+  var o = document.createElement('div');
+  o.style.cssText = 'position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:12px;cursor:zoom-out;';
+  var im = document.createElement('img'); im.src = src; im.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;';
+  o.appendChild(im); o.addEventListener('click', function(){ o.remove(); });
+  document.body.appendChild(o);
 }
 function byId(arr, id){ return arr.filter(function(x){ return x.id===id; })[0] || null; }
 function activeProjects(){ return state.projects.filter(function(p){ return !p.archived; }).sort(function(a,b){ return (a.createdAt||'').localeCompare(b.createdAt||''); }); }
@@ -1491,7 +1545,7 @@ function buildHoursWeekBook(project, entries, people, monday, T){
   var dFirst = ws.rowCount+1;
   hrsSort(entries, people).forEach(function(h, idx){
     var d = parseISODate(h.date);
-    var r = ws.addRow([hrsPerson(h,people), T.days[(d.getDay()+6)%7], hrsXlDate(h.date), h.start||'—', h.finish||T.manual, h.hours||0, h.activity||'']);
+    var r = ws.addRow([hrsPerson(h,people), T.days[(d.getDay()+6)%7], hrsXlDate(h.date), h.start||'—', (h.finish ? finishLabel(h) : T.manual), h.hours||0, h.activity||'']);
     ws.mergeCells(r.number,7,r.number,9);
     r.height = hrsActivityHeight(h.activity, 35);
     hrsBody(r, N, idx%2===1);
@@ -1594,7 +1648,7 @@ function buildHoursTotalBook(project, entries, people, T){
     var f = det.rowCount+1;
     hrsSort(wk.entries, people).forEach(function(h, idx){
       var d = parseISODate(h.date);
-      var r = det.addRow([wk.weekNum, T.days[(d.getDay()+6)%7], hrsXlDate(h.date), hrsPerson(h,people), h.start||'—', h.finish||T.manual, h.hours||0, h.activity||'']);
+      var r = det.addRow([wk.weekNum, T.days[(d.getDay()+6)%7], hrsXlDate(h.date), hrsPerson(h,people), h.start||'—', (h.finish ? finishLabel(h) : T.manual), h.hours||0, h.activity||'']);
       r.height = hrsActivityHeight(h.activity, 44);
       hrsBody(r, D, idx%2===1);
       for(var c=1;c<=7;c++) hrsAlign(r.getCell(c), c===4 ? 'left' : 'center', c===4 ? { indent:1 } : null);
@@ -1821,7 +1875,7 @@ var GX_TXT = {
     secCatDay:'RESUMEN POR CATEGORÍA Y DÍA (MXN)', secByWeek:'RESUMEN DE GASTOS POR SEMANA', secAdv:'ABONOS RECIBIDOS', secBal:'SALDO',
     totalSpent:'Total gastado (MXN)', category:'Categoría',
     detCols:['Fecha','Día','Persona','Categoría','Moneda','Monto','T/C','Monto MXN','Nota','Comprobante'],
-    weekTotal:'TOTAL DE LA SEMANA', photo:'Foto',
+    weekTotal:'TOTAL DE LA SEMANA', photo:function(n){ return n===1 ? 'Foto' : n+' fotos'; },
     mainCols:['Semana','Periodo','Total gastado (MXN)','Gastos registrados'], totalSpentCaps:'TOTAL GASTADO',
     advCols:['Fecha','Monto','Método / Referencia','Nota'], noAdv:'Sin abonos registrados todavía.', totalAdv:'TOTAL ABONADO',
     balSpent:'Total gastado', balAdv:'Total abonado', balance:'SALDO PENDIENTE POR COBRAR',
@@ -1836,7 +1890,7 @@ var GX_TXT = {
     secCatDay:'SUMMARY BY CATEGORY AND DAY (MXN)', secByWeek:'EXPENSES BY WEEK', secAdv:'REIMBURSEMENTS RECEIVED', secBal:'BALANCE',
     totalSpent:'Total spent (MXN)', category:'Category',
     detCols:['Date','Day','Person','Category','Currency','Amount','FX rate','Amount MXN','Note','Receipt'],
-    weekTotal:'WEEK TOTAL', photo:'Photo',
+    weekTotal:'WEEK TOTAL', photo:function(n){ return n===1 ? 'Photo' : n+' photos'; },
     mainCols:['Week','Period','Total spent (MXN)','Expenses'], totalSpentCaps:'TOTAL SPENT',
     advCols:['Date','Amount','Method / Reference','Note'], noAdv:'No reimbursements recorded yet.', totalAdv:'TOTAL REIMBURSED',
     balSpent:'Total spent', balAdv:'Total reimbursed', balance:'BALANCE DUE',
@@ -1871,7 +1925,7 @@ var GX_DET_MINS = [12,11,16,20,9,12,9,14,26,13];
 function gxDetailRow(ws, e, idx, T, G){
   var d = parseISODate(e.date);
   var r = ws.addRow([hrsXlDate(e.date), T.days[(d.getDay()+6)%7], e.person||'', G.cat(gxCat(e)), e.currency||'MXN',
-    e.amount||0, (e.currency==='USD' ? (e.fx||0) : ''), e.mxn||0, e.note||'', e.photo ? G.photo : '']);
+    e.amount||0, (e.currency==='USD' ? (e.fx||0) : ''), e.mxn||0, e.note||'', expPhotos(e).length ? G.photo(expPhotos(e).length) : '']);
   hrsBody(r, 10, idx%2===1);
   r.getCell(1).numFmt = T.dateFmt;
   [1,2,5,10].forEach(function(c){ hrsAlign(r.getCell(c), 'center'); });
@@ -1881,7 +1935,7 @@ function gxDetailRow(ws, e, idx, T, G){
   r.getCell(8).numFmt = XLS_MONEY; hrsAlign(r.getCell(8), 'right');
   r.getCell(8).font = hrsFont({ bold:true });
   hrsAlign(r.getCell(9), 'left', { wrapText:true, indent:1 });
-  if(e.photo) r.getCell(10).font = hrsFont({ italic:true, color:{argb:XLS_NAVY} });
+  if(expPhotos(e).length) r.getCell(10).font = hrsFont({ italic:true, color:{argb:XLS_NAVY} });
   return r;
 }
 /* Renglón de total con la etiqueta pegada a la IZQUIERDA del monto (columna H). */
@@ -1903,13 +1957,19 @@ function gxTotalLine(ws, label, formula, result, grand){
   return r;
 }
 function gxPhotosSheet(wb, list, dimsById, project, T, G){
-  var withPhoto = gxSort(list.filter(function(e){ return !!e.photo; }));
-  if(!withPhoto.length) return;
+  /* Una ficha por foto; si el gasto tiene varias se numeran (1/3, 2/3…). */
+  var shots = [];
+  gxSort(list).forEach(function(e){
+    var ph = expPhotos(e);
+    ph.forEach(function(src, i){ shots.push({ e:e, src:src, i:i, n:ph.length }); });
+  });
+  if(!shots.length) return;
   var pic = hrsSheet(wb, G.sheetPhotos, [82], T);
   pic.pageSetup.orientation = 'portrait';
   hrsHeader(pic, 1, G.titlePhotos, project, [], 1);
-  withPhoto.forEach(function(e){
-    var caption = T.longDate(parseISODate(e.date))+'   ·   '+G.cat(gxCat(e))+'   ·   '+xlsNumText(e.amount||0,'#,##0.00')+' '+(e.currency||'MXN')+
+  shots.forEach(function(shot){
+    var e = shot.e;
+    var caption = (shot.n>1 ? '('+(shot.i+1)+'/'+shot.n+')   ' : '')+T.longDate(parseISODate(e.date))+'   ·   '+G.cat(gxCat(e))+'   ·   '+xlsNumText(e.amount||0,'#,##0.00')+' '+(e.currency||'MXN')+
       (e.currency==='USD' ? '  ('+G.detCols[6]+' '+(e.fx||0)+' = '+xlsNumText(e.mxn||0, XLS_MONEY)+' MXN)' : '')+
       (e.person ? '   ·   '+e.person : '')+(e.note ? '   ·   '+e.note : '');
     var capRow = pic.addRow([caption]);
@@ -1919,12 +1979,12 @@ function gxPhotosSheet(wb, list, dimsById, project, T, G){
     cc.fill = { type:'pattern', pattern:'solid', fgColor:{argb:HRS_LABEL} };
     cc.alignment = { vertical:'middle', indent:1, wrapText:true };
     cc.border = hrsBorder();
-    var dims = dimsById[e.id] || { w:400, h:300 };
+    var dims = dimsById[e.id+'#'+shot.i] || { w:400, h:300 };
     var targetW = 480, targetH = Math.round((dims.h||300) * targetW / (dims.w||400));
-    var m = /^data:image\/(\w+);base64,/.exec(e.photo||'');
+    var m = /^data:image\/(\w+);base64,/.exec(shot.src||'');
     var ext = (m && m[1]==='jpeg') ? 'jpeg' : (m ? m[1] : 'jpeg');
     if(ext!=='png' && ext!=='jpeg' && ext!=='gif') ext = 'jpeg';
-    var imgId = wb.addImage({ base64: e.photo, extension: ext });
+    var imgId = wb.addImage({ base64: shot.src, extension: ext });
     var at = pic.rowCount;
     var rowsForImage = Math.max(2, Math.ceil(targetH/20)) + 1;
     for(var k=0;k<rowsForImage;k++) pic.addRow([]);
@@ -2162,13 +2222,14 @@ function exportGastosXLSX(project){
   var weekRows = rows.filter(function(e){ return e.date>=from && e.date<=to; });
   var catOrder = categoriesFor(project);
   var safe = project.name.replace(/[^a-z0-9]+/gi,'_');
-  var withPhoto = rows.filter(function(e){ return !!e.photo; });
+  var shots = [];
+  rows.forEach(function(e){ expPhotos(e).forEach(function(src, i){ shots.push({ key:e.id+'#'+i, src:src }); }); });
   /* Dimensiones de todas las fotos antes de armar los libros (ExcelJS las
      necesita al insertar cada imagen). Se preparan ambos idiomas por
      adelantado para que cada botón descargue al instante con el toque. */
-  Promise.all(withPhoto.map(function(e){ return getImageDims(e.photo); })).then(function(dimsList){
+  Promise.all(shots.map(function(x){ return getImageDims(x.src); })).then(function(dimsList){
     var dimsById = {};
-    withPhoto.forEach(function(e, i){ dimsById[e.id] = dimsList[i]; });
+    shots.forEach(function(x, i){ dimsById[x.key] = dimsList[i]; });
     var jobs = [];
     ['es','en'].forEach(function(lang){
       var G = GX_TXT[lang];
@@ -2369,7 +2430,7 @@ function expRowHtml(e, p){
   var d = parseISODate(e.date), h = '';
   h += '<div class="row-item" data-edit-expense="'+e.id+'">';
   h += '<div class="row-date"><div class="d">'+pad2(d.getDate())+'</div><div class="m">'+MONTHS[d.getMonth()]+'</div></div>';
-  h += '<div class="row-mid"><div class="cat">'+esc(canonicalCategory(e.category))+(e.photo?' <span title="Tiene foto adjunta" style="font-size:12px;">📷</span>':'')+'</div>'+((fbMode()&&isStaffRole(p)&&e.person)?'<div class="note">'+esc(e.person)+(e.note?' · '+esc(e.note):'')+'</div>':(e.note?'<div class="note">'+esc(e.note)+'</div>':''))+'</div>';
+  h += '<div class="row-mid"><div class="cat">'+esc(canonicalCategory(e.category))+(expPhotos(e).length?' <span title="Tiene '+expPhotos(e).length+' foto(s)" style="font-size:12px;">📷'+(expPhotos(e).length>1?' '+expPhotos(e).length:'')+'</span>':'')+'</div>'+((fbMode()&&isStaffRole(p)&&e.person)?'<div class="note">'+esc(e.person)+(e.note?' · '+esc(e.note):'')+'</div>':(e.note?'<div class="note">'+esc(e.note)+'</div>':''))+'</div>';
   h += '<div class="row-amt"><div class="a">'+fmtMoney(e.currency==='USD'?e.amount:e.mxn, e.currency==='USD'?'USD':'MXN')+'</div>'+(e.currency==='USD'?'<div class="c">≈ $'+(e.mxn||0).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})+' MXN</div>':'<div class="c">MXN</div>')+'</div>';
   h += '</div>';
   return h;
@@ -2414,12 +2475,9 @@ function renderGastos(){
   }
 
   html += '<div class="field" style="margin-top:10px;"><label>Nota (opcional)</label><input class="input" type="text" id="expNote" placeholder="Ej. Ticket Pemex #4471" maxlength="140" value="'+esc(dr.note||'')+'"></div>';
-  html += '<div class="field" style="margin-top:10px;"><label>Foto del ticket/nota o captura de factura (opcional)</label><input class="input" type="file" accept="image/*" id="expPhotoInput"><div class="hint" style="margin-top:6px;">Factura: adjunta solo una captura de la primera página y envía la factura completa por correo electrónico.</div></div>';
-  html += '<div id="expPhotoPreviewWrap" style="'+(pendingExpensePhoto?'':'display:none;')+'margin-top:8px;">';
-  html += '<img id="expPhotoPreview" src="'+(pendingExpensePhoto||'')+'" style="max-width:100%;max-height:160px;border-radius:8px;border:1px solid var(--border);display:block;">';
-  html += '<button type="button" class="btn sm ghost" id="expPhotoClearBtn" style="margin-top:6px;">Quitar foto</button>';
-  html += '</div>';
-  html += '<div class="hint" id="expPhotoHint" style="margin-top:6px;"></div>';
+  html += '<div class="field" style="margin-top:10px;"><label>Fotos del ticket/nota o captura de factura (opcional, hasta '+MAX_PHOTOS+')</label><input class="input" type="file" accept="image/*" multiple id="expPhotoInput" '+((photosBusy||pendingExpensePhotos.length>=MAX_PHOTOS)?'disabled':'')+'><div class="hint" style="margin-top:6px;">Factura: adjunta solo una captura de la primera página y envía la factura completa por correo electrónico.</div></div>';
+  html += '<div id="expPhotoThumbs" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">'+photoThumbsHtml(pendingExpensePhotos, 'data-exp-photo-remove')+'</div>';
+  html += '<div class="hint" id="expPhotoHint" style="margin-top:6px;">'+(photosBusy?'Procesando fotos…':'')+'</div>';
   html += '<button class="btn accent block" style="margin-top:14px;" id="saveExpenseBtn">Guardar gasto</button>';
   html += '</div>';
 
@@ -2558,6 +2616,7 @@ function renderHoras(){
     html += '<div class="field"><label>Salida (24h)</label><input class="input time24" type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" id="hrsFinish" value="17:00"></div>';
     html += '</div>';
     html += '<div class="hint" id="hrsComputed">Horas: 9.0</div>';
+    html += '<div class="hint">¿Terminaste después de medianoche? Deja la fecha en que empezaste y escribe la salida, ej. 08:00 a 02:00: las 18 h cuentan en ese día.</div>';
   } else {
     html += '<div class="field" style="margin-top:10px;"><label>Horas</label><input class="input num" type="number" step="0.25" min="0" id="hrsManualVal" placeholder="0"></div>';
   }
@@ -2599,13 +2658,15 @@ function renderHoras(){
     html += '<div class="card" style="padding:4px 14px;">';
     sorted.forEach(function(h){
       var d = parseISODate(h.date);
-      var schedule = h.start && h.finish ? (h.start+' – '+h.finish) : 'Manual';
+      var schedule = h.start && h.finish ? (h.start+' – '+finishLabel(h)) : 'Manual';
       var personName = h.person || people[0];
       html += '<div class="row-item" data-edit-hours="'+h.id+'">';
       html += '<div class="row-date"><div class="d">'+pad2(d.getDate())+'</div><div class="m">'+MONTHS[d.getMonth()]+'</div></div>';
       html += '<div class="row-mid"><div class="cat">'+schedule+(people.length>1?' <span class="dot" style="background:'+personColor(p,personName)+';display:inline-block;margin-left:4px;"></span> <span style="font-weight:500;color:var(--text-muted);font-size:12px;">'+esc(personName)+'</span>':'')+'</div>'+(h.activity?'<div class="note">'+esc(h.activity)+'</div>':'')+'</div>';
       html += '<div class="row-amt"><div class="a">'+(h.hours||0).toFixed(1)+' h</div></div>';
       html += '</div>';
+      var shiftStart = findShiftStart(h);
+      if(shiftStart) html += '<div style="padding:0 2px 11px;border-bottom:1px solid var(--border);"><div class="hint" style="margin:0 0 6px;">Continúa el turno del '+shortDate(parseISODate(shiftStart.date))+' ('+shiftStart.start+' – '+shiftStart.finish+').</div><button type="button" class="btn sm" data-join-hours="'+h.id+'">Sumar al '+shortDate(parseISODate(shiftStart.date))+'</button></div>';
     });
     html += '</div>';
   }
@@ -2946,14 +3007,9 @@ function modalExpenseForm(expense){
   html += '<div class="field" id="eeFxWrap" style="'+(cur==='USD'?'':'display:none;')+'"><label>T/C</label><input class="input num" type="number" step="0.0001" min="0" id="eeFx" value="'+(expense.fx||17.3)+'"></div>';
   html += '</div>';
   html += '<div class="field" style="margin-top:10px;"><label>Nota</label><input class="input" type="text" id="eeNote" value="'+esc(expense.note||'')+'" maxlength="140"></div>';
-  html += '<div class="field" style="margin-top:10px;"><label>Foto del ticket/nota o captura de factura</label><div class="hint" style="margin:0 0 6px;">Factura: adjunta solo una captura de la primera página y envía la factura completa por correo electrónico.</div>';
-  if(expense.photo){
-    html += '<img id="eePhotoPreview" src="'+expense.photo+'" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--border);display:block;margin-bottom:6px;">';
-    html += '<button type="button" class="btn sm ghost" id="eePhotoRemoveBtn">Quitar foto</button>';
-  } else {
-    html += '<input class="input" type="file" accept="image/*" id="eePhotoInput">';
-    html += '<div id="eePhotoPreviewWrap" style="display:none;margin-top:6px;"><img id="eePhotoPreview" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--border);display:block;"></div>';
-  }
+  html += '<div class="field" style="margin-top:10px;"><label>Fotos del ticket/nota o captura de factura (hasta '+MAX_PHOTOS+')</label><div class="hint" style="margin:0 0 6px;">Factura: adjunta solo una captura de la primera página y envía la factura completa por correo electrónico.</div>';
+  html += '<input class="input" type="file" accept="image/*" multiple id="eePhotoInput">';
+  html += '<div id="eePhotoThumbs" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;"></div>';
   html += '<div class="hint" id="eePhotoHint" style="margin-top:6px;"></div>';
   html += '</div>';
   html += '<button class="btn accent block" style="margin-top:16px;" id="eeSaveBtn" data-id="'+expense.id+'">Guardar cambios</button>';
@@ -3076,6 +3132,42 @@ function computeHours(start, finish){
   if(diff===0) return 0;
   if(diff<0) diff += 24*60;
   return Math.round((diff/60)*100)/100;
+}
+/* ---- Turnos que pasan de medianoche ----
+   Un turno cuenta completo en el día en que empieza. Si quedó partido en dos
+   registros (ej. dom 08:00–00:00 y lun 00:00–02:00), el segundo continúa al
+   primero y se unen en el día de inicio. */
+function endsNextDay(h){ return !!(h.start && h.finish && h.finish<=h.start && (h.hours||0)>0); }
+function finishLabel(h){ return h.finish+(endsNextDay(h) ? ' (+1)' : ''); }
+function hoursPersonKey(h){ return h.person || peopleFor(byId(state.projects, h.projectId))[0] || ''; }
+function isShiftContinuation(prev, next){
+  if(!prev || !next || prev.id===next.id || prev.projectId!==next.projectId) return false;
+  if(!prev.start || !prev.finish || !next.start || !next.finish) return false;
+  if(toISODate(addDays(parseISODate(prev.date),1))!==next.date) return false;
+  if(hoursPersonKey(prev)!==hoursPersonKey(next)) return false;
+  if((prev.hours||0)+(next.hours||0) >= 24) return false;
+  return (endsNextDay(prev) && prev.finish===next.start) || (prev.finish==='23:59' && next.start==='00:00');
+}
+function findShiftStart(next){ return state.hours.filter(function(h){ return isShiftContinuation(h, next); })[0] || null; }
+/* Campos del registro de inicio ya unido. Si algún tramo tuvo pausas (horas
+   distintas a salida − entrada) se respetan sumando las horas de cada uno. */
+function mergedShift(prev, next){
+  var plain = Math.abs((prev.hours||0)-computeHours(prev.start,prev.finish))<0.011 && Math.abs((next.hours||0)-computeHours(next.start,next.finish))<0.011;
+  var acts = [prev.activity, next.activity].map(function(a){ return (a||'').trim(); }).filter(Boolean);
+  return { finish: next.finish,
+    hours: plain ? computeHours(prev.start, next.finish) : Math.round(((prev.hours||0)+(next.hours||0))*100)/100,
+    activity: (acts.length===2 && acts[0]===acts[1]) ? acts[0] : acts.join(' / ') };
+}
+/* Guarda un registro nuevo; si continúa el turno del día anterior, lo suma a ese. */
+function saveHoursRecord(data){
+  var prev = findShiftStart(data);
+  if(!prev) return addRecord('hours', data).then(function(){ return null; });
+  var m = mergedShift(prev, data);
+  return updateRecord('hours', prev.id, m).then(function(){ return { date: prev.date, hours: m.hours }; });
+}
+function shiftMergedMsg(r){
+  var d = parseISODate(r.date);
+  return 'Se sumó al turno que empezó el '+shortDate(d)+': '+r.hours.toFixed(2)+' h en ese día.';
 }
 var TIME24_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function isValidTime24(s){ return typeof s==='string' && TIME24_RE.test(s); }
@@ -3376,51 +3468,31 @@ function bindModalEvents(name, opts){
         document.getElementById('eeFxWrap').style.display = b.getAttribute('data-cur')==='USD' ? '' : 'none';
       });
     });
-    var expenseForPhoto = byId(state.expenses, opts.expense);
-    var pendingEePhoto = expenseForPhoto ? (expenseForPhoto.photo || null) : null;
-    function bindEePhotoInput(){
-      var input = document.getElementById('eePhotoInput');
-      if(!input) return;
-      input.addEventListener('change', function(){
-        var file = input.files && input.files[0];
-        if(!file) return;
-        var hint = document.getElementById('eePhotoHint');
-        if(hint) hint.textContent = 'Procesando foto…';
-        compressImageFile(file).then(function(dataUrl){
-          pendingEePhoto = dataUrl;
-          var wrap = document.getElementById('eePhotoPreviewWrap');
-          var img = document.getElementById('eePhotoPreview');
-          if(img) img.src = dataUrl;
-          if(wrap) wrap.style.display = '';
-          if(hint) hint.textContent = '';
-        }).catch(function(){
-          if(hint) hint.textContent = 'No se pudo procesar esa foto, intenta con otra.';
-        });
-      });
-    }
-    bindEePhotoInput();
-    var eePhotoRemoveBtn = document.getElementById('eePhotoRemoveBtn');
-    if(eePhotoRemoveBtn){
-      eePhotoRemoveBtn.addEventListener('click', function(){
-        pendingEePhoto = null;
-        var field = eePhotoRemoveBtn.closest('.field');
-        var img = document.getElementById('eePhotoPreview');
-        if(img) img.remove();
-        eePhotoRemoveBtn.remove();
-        var input = document.createElement('input');
-        input.className = 'input'; input.type = 'file'; input.accept = 'image/*'; input.id = 'eePhotoInput';
-        var wrap = document.createElement('div');
-        wrap.id = 'eePhotoPreviewWrap'; wrap.style.marginTop = '6px'; wrap.style.display = 'none';
-        wrap.innerHTML = '<img id="eePhotoPreview" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--border);display:block;">';
-        var hintEl = document.getElementById('eePhotoHint');
-        field.insertBefore(input, hintEl);
-        field.insertBefore(wrap, hintEl);
-        bindEePhotoInput();
-      });
-    }
+    var eePhotos = expPhotos(byId(state.expenses, opts.expense)), eeBusy = false;
+    var eeInput = document.getElementById('eePhotoInput'), eeThumbs = document.getElementById('eePhotoThumbs'), eeHint = document.getElementById('eePhotoHint');
+    var eeDraw = function(msg){
+      eeThumbs.innerHTML = photoThumbsHtml(eePhotos, 'data-ee-photo-remove');
+      eeHint.textContent = eeBusy ? 'Procesando fotos…' : (msg || '');
+      eeInput.disabled = eeBusy || eePhotos.length>=MAX_PHOTOS;
+    };
+    eeDraw();
+    eeThumbs.addEventListener('click', function(ev){
+      var rm = ev.target.closest('[data-ee-photo-remove]');
+      if(!rm || eeBusy) return;
+      var at = parseInt(rm.getAttribute('data-ee-photo-remove'),10);
+      eePhotos = eePhotos.filter(function(x,i){ return i!==at; }); eeDraw();
+    });
+    eeInput.addEventListener('change', function(){
+      if(eeBusy || !eeInput.files || !eeInput.files.length) return;
+      var picked = addPhotoFiles(eePhotos, eeInput.files);
+      eeInput.value = ''; eeBusy = true; eeDraw();
+      picked.then(function(r){ eeBusy = false; eePhotos = r.photos; eeDraw(photoResultMsg(r)); })
+        .catch(function(err){ console.error(err); eeBusy = false; eeDraw('No se pudieron procesar esas fotos; intenta con otras o agrégalas de una en una.'); });
+    });
     document.getElementById('eeSaveBtn').addEventListener('click', function(){
       var btn = this;
       if(btn.disabled) return;
+      if(eeBusy){ eeHint.textContent = 'Espera un momento: las fotos todavía se están procesando…'; return; }
       var id = btn.getAttribute('data-id');
       var cur = curSeg.querySelector('button.active').getAttribute('data-cur');
       var amount = parseFloat(document.getElementById('eeAmount').value)||0;
@@ -3428,18 +3500,16 @@ function bindModalEvents(name, opts){
       var mxn = cur==='USD' ? amount*fx : amount;
       var origText = btn.textContent;
       btn.disabled = true; btn.textContent = 'Guardando…';
-      updateRecord('expenses', id, {
+      updateRecord('expenses', id, Object.assign({
         date: document.getElementById('eeDate').value,
         category: document.getElementById('eeCategory').value,
         currency: cur, amount: amount, fx: fx, mxn: mxn,
-        note: document.getElementById('eeNote').value.trim(),
-        photo: pendingEePhoto
-      }).then(closeModal).catch(function(err){
+        note: document.getElementById('eeNote').value.trim()
+      }, photoFields(eePhotos))).then(closeModal).catch(function(err){
         console.error(err);
-        var msg = pendingEePhoto
-          ? 'No se pudo guardar el gasto (posiblemente por la foto adjunta). Intenta quitar la foto y guardar de nuevo, o tómala con menor resolución.'
+        eeHint.textContent = eePhotos.length
+          ? 'No se pudo guardar el gasto (posiblemente por las fotos adjuntas). Intenta quitar alguna foto y guardar de nuevo.'
           : 'No se pudo guardar el gasto. Intenta de nuevo.';
-        alertBanner(msg);
         btn.disabled = false; btn.textContent = origText;
       });
     });
@@ -3600,10 +3670,10 @@ document.addEventListener('click', function(e){
   var t = e.target;
 
   var tabBtn = t.closest('.nav-btn');
-  if(tabBtn){ state.currentTab = tabBtn.getAttribute('data-tab'); pendingExpensePhoto = null; render(); return; }
+  if(tabBtn){ state.currentTab = tabBtn.getAttribute('data-tab'); pendingExpensePhotos = []; render(); return; }
 
   var chip = t.closest('[data-select-project]');
-  if(chip){ state.selectedProjectId = chip.getAttribute('data-select-project'); pendingExpensePhoto = null; render(); return; }
+  if(chip){ state.selectedProjectId = chip.getAttribute('data-select-project'); pendingExpensePhotos = []; render(); return; }
 
   var modalOpener = t.closest('[data-open-modal]');
   if(modalOpener){
@@ -3661,22 +3731,36 @@ document.addEventListener('click', function(e){
   var expRow = t.closest('[data-edit-expense]');
   if(expRow){ openModal('editExpense', { expense: expRow.getAttribute('data-edit-expense') }); return; }
 
+  var joinBtn = t.closest('[data-join-hours]');
+  if(joinBtn){
+    if(joinBtn.disabled) return;
+    var nextH = byId(state.hours, joinBtn.getAttribute('data-join-hours'));
+    var prevH = nextH && findShiftStart(nextH);
+    if(!prevH) return;
+    var mj = mergedShift(prevH, nextH);
+    if(!confirm('Se unirán en un solo registro del '+shortDate(parseISODate(prevH.date))+': '+prevH.start+' a '+mj.finish+' ('+mj.hours.toFixed(2)+' h). El registro del '+shortDate(parseISODate(nextH.date))+' se elimina porque sus horas quedan en el anterior. ¿Continuar?')) return;
+    joinBtn.disabled = true;
+    updateRecord('hours', prevH.id, mj).then(function(){ return deleteRecord('hours', nextH.id); })
+      .then(function(){ render(); alertBanner(shiftMergedMsg({ date: prevH.date, hours: mj.hours })); })
+      .catch(function(err){ console.error(err); joinBtn.disabled = false; alertBanner('No se pudo unir el turno. Revisa ambos registros e intenta de nuevo.'); });
+    return;
+  }
   var hrsRow = t.closest('[data-edit-hours]');
   if(hrsRow){ openModal('editHours', { hours: hrsRow.getAttribute('data-edit-hours') }); return; }
 
-  var expPhotoClear = t.closest('#expPhotoClearBtn');
-  if(expPhotoClear){
-    pendingExpensePhoto = null;
-    var wrap = document.getElementById('expPhotoPreviewWrap');
-    if(wrap) wrap.style.display = 'none';
-    var input = document.getElementById('expPhotoInput');
-    if(input) input.value = '';
-    return;
+  var zoomImg = t.closest('[data-photo-zoom]');
+  if(zoomImg){ showPhotoZoom(zoomImg.src); return; }
+  var expPhotoRm = t.closest('[data-exp-photo-remove]');
+  if(expPhotoRm){
+    if(photosBusy) return;
+    pendingExpensePhotos = pendingExpensePhotos.filter(function(x,i){ return i!==parseInt(expPhotoRm.getAttribute('data-exp-photo-remove'),10); });
+    drawExpPhotos(); return;
   }
 
   var saveExp = t.closest('#saveExpenseBtn');
   if(saveExp){
     if(saveExp.disabled) return; /* evita duplicar el gasto si se da doble clic */
+    if(photosBusy){ alertBanner('Espera un momento: las fotos todavía se están procesando.'); return; }
     var p = selectedProject();
     if(!p) return;
     var amount = parseFloat(document.getElementById('expAmount').value);
@@ -3687,7 +3771,7 @@ document.addEventListener('click', function(e){
     saveExp.disabled = true;
     var saveExpOrigText = saveExp.textContent;
     saveExp.textContent = 'Guardando…';
-    addRecord('expenses', {
+    addRecord('expenses', Object.assign({
       projectId: p.id,
       date: document.getElementById('expDate').value || todayISO(),
       category: document.getElementById('expCategory').value,
@@ -3695,14 +3779,13 @@ document.addEventListener('click', function(e){
       currency: cur, amount: amount, fx: fx, mxn: mxn,
       fxSource: (cur==='USD' && state.fxAuto && Math.abs(state.fxAuto.value-fx)<1e-9) ? 'FIX Banxico' : (cur==='USD' ? 'manual' : 'MXN'),
       fxDate: (cur==='USD' && state.fxAuto && Math.abs(state.fxAuto.value-fx)<1e-9) ? state.fxAuto.date : '',
-      note: document.getElementById('expNote').value.trim(),
-      photo: pendingExpensePhoto
-    }).then(function(){
+      note: document.getElementById('expNote').value.trim()
+    }, photoFields(pendingExpensePhotos))).then(function(){
       if(cur==='USD') updateRecord('projects', p.id, {lastFx: fx});
       alertBanner('Gasto guardado.');
       /* La moneda elegida se queda activa para el siguiente gasto. */
       state.expFormClear = true;
-      pendingExpensePhoto = null;
+      pendingExpensePhotos = [];
       render();
     }).catch(function(err){
       /* Antes esto fallaba en silencio (sin .catch), sobre todo cuando la
@@ -3711,8 +3794,8 @@ document.addEventListener('click', function(e){
          visible. Ahora siempre se avisa, y si la foto es la sospechosa se
          sugiere quitarla y volver a intentar. */
       console.error(err);
-      var msg = pendingExpensePhoto
-        ? 'No se pudo guardar el gasto (posiblemente por la foto adjunta). Intenta quitar la foto y guardar de nuevo, o tómala con menor resolución.'
+      var msg = pendingExpensePhotos.length
+        ? 'No se pudo guardar el gasto (posiblemente por las fotos adjuntas). Intenta quitar alguna foto y guardar de nuevo.'
         : 'No se pudo guardar el gasto. Intenta de nuevo.';
       alertBanner(msg);
       saveExp.disabled = false;
@@ -3750,9 +3833,9 @@ document.addEventListener('click', function(e){
       var rec = { projectId: pT.id, person: personT, date: tm.date || todayISO(), activity: actEl ? actEl.value.trim() : '',
                   start: tmrClock(tm.segs[0][0]), finish: tmrClock(last[1]), hours: total };
       tmrEl.disabled = true;
-      addRecord('hours', rec).then(function(){
+      saveHoursRecord(rec).then(function(r){
         tm.segs = []; tmrSave(pT.id, personT, tm);
-        alertBanner('Jornada guardada: '+total.toFixed(2)+' h.'); render();
+        render(); alertBanner(r ? shiftMergedMsg(r) : 'Jornada guardada: '+total.toFixed(2)+' h.');
       }).catch(function(err){ tmrEl.disabled = false; console.error(err); alertBanner('No se pudo guardar. Intenta de nuevo.'); });
       return;
     }
@@ -3773,7 +3856,10 @@ document.addEventListener('click', function(e){
       if(!isValidTime24(s) || !isValidTime24(f)){ alertBanner('Escribe la hora en formato de 24h, ej. 08:00 o 17:30.'); return; }
       data.start = s; data.finish = f; data.hours = computeHours(s,f);
     }
-    addRecord('hours', data).then(function(){ alertBanner('Horas guardadas.'); render(); });
+    if(saveHrs.disabled) return;
+    saveHrs.disabled = true;
+    saveHoursRecord(data).then(function(r){ render(); alertBanner(r ? shiftMergedMsg(r) : 'Horas guardadas.'); })
+      .catch(function(err){ console.error(err); saveHrs.disabled = false; alertBanner('No se pudieron guardar las horas. Intenta de nuevo.'); });
     return;
   }
 
@@ -3810,19 +3896,18 @@ document.addEventListener('change', function(e){
   if(e.target.id==='tmrPerson'){ state.timerPerson = e.target.value; render(); }
   if(e.target.id==='hrsManualToggle'){ state.hoursManual = e.target.checked; render(); }
   if(e.target.id==='expPhotoInput'){
-    var file = e.target.files && e.target.files[0];
-    if(!file) return;
-    var hint = document.getElementById('expPhotoHint');
-    if(hint) hint.textContent = 'Procesando foto…';
-    compressImageFile(file).then(function(dataUrl){
-      pendingExpensePhoto = dataUrl;
-      var wrap = document.getElementById('expPhotoPreviewWrap');
-      var img = document.getElementById('expPhotoPreview');
-      if(img) img.src = dataUrl;
-      if(wrap) wrap.style.display = '';
-      if(hint) hint.textContent = '';
-    }).catch(function(){
-      if(hint) hint.textContent = 'No se pudo procesar esa foto (muy grande o formato no soportado); intenta con otra o tómala con menor resolución.';
+    if(photosBusy || !e.target.files || !e.target.files.length) return;
+    var base = pendingExpensePhotos; /* si se cambia de pestaña o proyecto, esta lista se reemplaza y el resultado se descarta */
+    var picked = addPhotoFiles(base, e.target.files);
+    e.target.value = '';
+    photosBusy = 1; drawExpPhotos();
+    picked.then(function(r){
+      photosBusy = 0;
+      if(pendingExpensePhotos===base) pendingExpensePhotos = r.photos;
+      drawExpPhotos(photoResultMsg(r));
+    }).catch(function(err){
+      console.error(err); photosBusy = 0;
+      drawExpPhotos('No se pudieron procesar esas fotos; intenta con otras o agrégalas de una en una.');
     });
   }
 });
@@ -3842,7 +3927,7 @@ document.addEventListener('input', function(e){
   if(e.target.id==='hrsStart' || e.target.id==='hrsFinish'){
     var s = document.getElementById('hrsStart').value, f = document.getElementById('hrsFinish').value;
     var el = document.getElementById('hrsComputed');
-    if(el){ el.textContent = (isValidTime24(s) && isValidTime24(f)) ? 'Horas: '+computeHours(s,f).toFixed(1) : 'Horas: escribe HH:MM (24h) en ambos campos'; }
+    if(el){ el.textContent = (isValidTime24(s) && isValidTime24(f)) ? 'Horas: '+computeHours(s,f).toFixed(1)+(f<=s && computeHours(s,f)>0 ? ' · la salida es del día siguiente; todo cuenta en la fecha elegida' : '') : 'Horas: escribe HH:MM (24h) en ambos campos'; }
   }
 });
 
