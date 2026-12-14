@@ -513,7 +513,7 @@ table.pivot td.zero{ color:var(--text-faint); }
 /* Versión visible en la tarjeta "Cuenta" y en la ventana del reporte de horas,
    para saber si el teléfono ya cargó la última publicación (GitHub Pages deja
    que el navegador guarde la página hasta 10 minutos). */
-var APP_VERSION = 'v30 · 14-dic-2026';
+var APP_VERSION = 'v30b · 14-dic-2026';
 var BANXICO_TOKEN = '5840a49bd275863bff4b9a18e9254751d46ea271c07de125104b822fda3da504';
 
 var FIREBASE_CONFIG = {
@@ -1545,7 +1545,7 @@ function buildHoursWeekBook(project, entries, people, monday, T){
   var dFirst = ws.rowCount+1;
   hrsSort(entries, people).forEach(function(h, idx){
     var d = parseISODate(h.date);
-    var r = ws.addRow([hrsPerson(h,people), T.days[(d.getDay()+6)%7], hrsXlDate(h.date), h.start||'—', (h.finish ? finishLabel(h) : T.manual), h.hours||0, h.activity||'']);
+    var r = ws.addRow([hrsPerson(h,people), T.days[(d.getDay()+6)%7], hrsXlDate(h.date), h.start||'—', h.finish||T.manual, h.hours||0, h.activity||'']);
     ws.mergeCells(r.number,7,r.number,9);
     r.height = hrsActivityHeight(h.activity, 35);
     hrsBody(r, N, idx%2===1);
@@ -1648,7 +1648,7 @@ function buildHoursTotalBook(project, entries, people, T){
     var f = det.rowCount+1;
     hrsSort(wk.entries, people).forEach(function(h, idx){
       var d = parseISODate(h.date);
-      var r = det.addRow([wk.weekNum, T.days[(d.getDay()+6)%7], hrsXlDate(h.date), hrsPerson(h,people), h.start||'—', (h.finish ? finishLabel(h) : T.manual), h.hours||0, h.activity||'']);
+      var r = det.addRow([wk.weekNum, T.days[(d.getDay()+6)%7], hrsXlDate(h.date), hrsPerson(h,people), h.start||'—', h.finish||T.manual, h.hours||0, h.activity||'']);
       r.height = hrsActivityHeight(h.activity, 44);
       hrsBody(r, D, idx%2===1);
       for(var c=1;c<=7;c++) hrsAlign(r.getCell(c), c===4 ? 'left' : 'center', c===4 ? { indent:1 } : null);
@@ -2658,7 +2658,7 @@ function renderHoras(){
     html += '<div class="card" style="padding:4px 14px;">';
     sorted.forEach(function(h){
       var d = parseISODate(h.date);
-      var schedule = h.start && h.finish ? (h.start+' – '+finishLabel(h)) : 'Manual';
+      var schedule = h.start && h.finish ? (h.start+' – '+h.finish) : 'Manual';
       var personName = h.person || people[0];
       html += '<div class="row-item" data-edit-hours="'+h.id+'">';
       html += '<div class="row-date"><div class="d">'+pad2(d.getDate())+'</div><div class="m">'+MONTHS[d.getMonth()]+'</div></div>';
@@ -3138,7 +3138,6 @@ function computeHours(start, finish){
    registros (ej. dom 08:00–00:00 y lun 00:00–02:00), el segundo continúa al
    primero y se unen en el día de inicio. */
 function endsNextDay(h){ return !!(h.start && h.finish && h.finish<=h.start && (h.hours||0)>0); }
-function finishLabel(h){ return h.finish+(endsNextDay(h) ? ' (+1)' : ''); }
 function hoursPersonKey(h){ return h.person || peopleFor(byId(state.projects, h.projectId))[0] || ''; }
 function isShiftContinuation(prev, next){
   if(!prev || !next || prev.id===next.id || prev.projectId!==next.projectId) return false;
